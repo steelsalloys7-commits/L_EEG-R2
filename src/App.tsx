@@ -36,10 +36,12 @@ import {
 import { OfsmTab } from './components/OfsmTab';
 import { OpsTab } from './components/OpsTab';
 import { PresetExportModal } from './components/PresetExportModal';
+import { SonicPanel } from './components/SonicPanel';
 import { SpectTab } from './components/SpectTab';
 import { TunnelTab } from './components/TunnelTab';
 import { UnicriticTab } from './components/UnicriticTab';
 import { useAxiomEngine } from './hooks/useAxiomEngine';
+import { useSonicResonance } from './hooks/useSonicResonance';
 import { evaluateAtlasOdmState } from './services/atlasOdmService';
 import {
   BUILT_IN_PRESETS,
@@ -66,6 +68,7 @@ const TAB_ICONS: Record<HudTab, React.FC<{ className?: string }>> = {
 export function App() {
   const engine = useAxiomEngine();
   const { state, vault } = engine;
+  const sonic = useSonicResonance(state);
   const [cockpitExpanded, setCockpitExpanded] = useState<boolean>(() => Boolean(loadWorkbenchPrefs().cockpitExpanded));
   const [customPresets, setCustomPresets] = useState<WorkspacePreset[]>(() => loadCustomPresets());
   const [activePresetId, setActivePresetId] = useState<string>(BUILT_IN_PRESETS[0].id);
@@ -386,22 +389,32 @@ export function App() {
             {/* Scrollable Active Tab Body */}
             <div className="flex-1 overflow-y-auto overflow-x-hidden">
               {state.activeTab === 'TUNNEL' && (
-                <TunnelTab
-                  state={state}
-                  onSelectShader={engine.selectShaderPreset}
-                  onUpdateField={engine.updateField}
-                  onUpdateMagPressure={engine.updateMagPressure}
-                  onInjectFracture={() => engine.injectFracture(0.85)}
-                  onRepackageHeal={engine.triggerRepackageHeal}
-                  onStartBenchmark={engine.startBenchmark}
-                  onInjectInterconnectFault={engine.injectInterconnectFault}
-                  onRemediateInterconnectLocal={engine.remediateInterconnectLocal}
-                  onRunOdmCommand={engine.runOdmCommand}
-                  onReanchorAtlas={engine.reanchorAtlasAndRestore}
-                  onCycleSonicSwap={engine.cycleSonicSwapMode}
-                  onToggleAtlasFlag={handleToggleAtlasFlag}
-                  onSelectCenterLine={handleSelectCenterLine}
-                />
+                <>
+                  <div className="p-3 pb-0">
+                    <SonicPanel
+                      state={state}
+                      sonic={sonic}
+                      onUpdateField={engine.updateField}
+                      onToast={engine.showToast}
+                    />
+                  </div>
+                  <TunnelTab
+                    state={state}
+                    onSelectShader={engine.selectShaderPreset}
+                    onUpdateField={engine.updateField}
+                    onUpdateMagPressure={engine.updateMagPressure}
+                    onInjectFracture={() => engine.injectFracture(0.85)}
+                    onRepackageHeal={engine.triggerRepackageHeal}
+                    onStartBenchmark={engine.startBenchmark}
+                    onInjectInterconnectFault={engine.injectInterconnectFault}
+                    onRemediateInterconnectLocal={engine.remediateInterconnectLocal}
+                    onRunOdmCommand={engine.runOdmCommand}
+                    onReanchorAtlas={engine.reanchorAtlasAndRestore}
+                    onCycleSonicSwap={engine.cycleSonicSwapMode}
+                    onToggleAtlasFlag={handleToggleAtlasFlag}
+                    onSelectCenterLine={handleSelectCenterLine}
+                  />
+                </>
               )}
 
               {state.activeTab === 'BIOMETRICS' && (
