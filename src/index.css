@@ -1,0 +1,234 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@font-face {
+  font-family: "Orbitron";
+  src: url("/fonts/orbitron.ttf") format("truetype");
+  font-weight: 400 900;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "JetBrains Mono";
+  src: url("/fonts/jetbrains_mono.ttf") format("truetype");
+  font-weight: 400 800;
+  font-style: normal;
+  font-display: swap;
+}
+
+@theme {
+  --color-obsidian: #050711;
+  --color-hud-panel: rgba(9, 13, 28, 0.68);
+  --color-hud-surface: #0c1322;
+  --color-slate-edge: rgba(148, 163, 184, 0.14);
+  --color-neon-cyan: #67e8f9;
+  --color-neon-pink: #ff0055;
+  --color-neon-amber: #ffaa00;
+  --color-neon-green: #00ff9d;
+  --color-neon-purple: #8b5cf6;
+  --color-steel-surface: #121a28;
+  --color-steel-chrome: #334155;
+  --color-steel-gunmetal: #0b101b;
+  --color-antimag-silver: #d6e2f0;
+  --color-antimag-gold: #ffd54f;
+  --font-display: "Orbitron", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+    margin: 0;
+    background-color: #050711;
+    color: #e2e8f0;
+    font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+    overflow: hidden;
+  }
+
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: rgba(148, 163, 184, 0.22) transparent;
+  }
+
+  *::-webkit-scrollbar {
+    width: 6px;
+    height: 6px;
+  }
+
+  *::-webkit-scrollbar-track {
+    background: transparent;
+  }
+
+  *::-webkit-scrollbar-thumb {
+    background-color: rgba(148, 163, 184, 0.22);
+    border-radius: 3px;
+  }
+
+  *::-webkit-scrollbar-thumb:hover {
+    background-color: rgba(103, 232, 249, 0.35);
+  }
+}
+
+.font-display {
+  font-family: "Orbitron", system-ui, sans-serif;
+}
+
+.font-mono-tech {
+  font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Frosted glass surface aligned with Sub-Threshold Lattice II */
+.glass-panel {
+  background: rgba(9, 13, 28, 0.68);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  border: 1px solid rgba(148, 163, 184, 0.14);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+}
+
+.glass-card {
+  background: rgba(9, 13, 28, 0.58);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.28);
+}
+
+/* Custom sleek range slider aligned with Sub-Threshold Lattice II */
+input[type="range"].axiom-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 3px;
+  border-radius: 999px;
+  background: rgba(148, 163, 184, 0.22);
+  outline: none;
+  cursor: pointer;
+}
+
+input[type="range"].axiom-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: #67e8f9;
+  border: none;
+  box-shadow: 0 0 10px rgba(103, 232, 249, 0.7);
+  cursor: pointer;
+  transition: transform 150ms ease, box-shadow 150ms ease;
+}
+
+input[type="range"].axiom-slider::-webkit-slider-thumb:hover {
+  transform: scale(1.15);
+  box-shadow: 0 0 14px rgba(103, 232, 249, 0.9);
+}
+
+input[type="range"].axiom-slider::-moz-range-thumb {
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: #67e8f9;
+  border: none;
+  box-shadow: 0 0 10px rgba(103, 232, 249, 0.7);
+  cursor: pointer;
+  transition: transform 150ms ease, box-shadow 150ms ease;
+}
+
+input[type="range"].axiom-slider.pink::-webkit-slider-thumb,
+input[type="range"].axiom-slider.pink::-moz-range-thumb {
+  background: #ff0055;
+  box-shadow: 0 0 10px rgba(255, 0, 85, 0.65);
+}
+
+input[type="range"].axiom-slider.green::-webkit-slider-thumb,
+input[type="range"].axiom-slider.green::-moz-range-thumb {
+  background: #00ff9d;
+  box-shadow: 0 0 10px rgba(0, 255, 157, 0.65);
+}
+
+input[type="range"].axiom-slider.amber::-webkit-slider-thumb,
+input[type="range"].axiom-slider.amber::-moz-range-thumb {
+  background: #ffaa00;
+  box-shadow: 0 0 10px rgba(255, 170, 0, 0.65);
+}
+
+input[type="range"].axiom-slider.purple::-webkit-slider-thumb,
+input[type="range"].axiom-slider.purple::-moz-range-thumb {
+  background: #8b5cf6;
+  box-shadow: 0 0 10px rgba(139, 92, 246, 0.7);
+}
+
+/* Loading, processing, and toast motion */
+@keyframes lattice-fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes lattice-indeterminate-slide {
+  0% {
+    transform: translateX(-110%);
+  }
+  100% {
+    transform: translateX(340%);
+  }
+}
+
+@keyframes toast-slide-in {
+  from {
+    opacity: 0;
+    transform: translateY(-6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.lattice-fade-in {
+  animation: lattice-fade-in 240ms ease-out both;
+}
+
+.lattice-indeterminate {
+  animation: lattice-indeterminate-slide 1.35s ease-in-out infinite;
+}
+
+.toast-enter {
+  animation: toast-slide-in 220ms ease-out both;
+}
+
+/* Unicritic critical drift CSS chromatic pulse overlay fallback */
+@keyframes redline-scan {
+  0% {
+    background-position: 0 0;
+  }
+  100% {
+    background-position: 0 64px;
+  }
+}
+
+.redline-overlay {
+  background-image: repeating-linear-gradient(
+    to bottom,
+    rgba(255, 0, 85, 0.08) 0px,
+    rgba(255, 0, 85, 0.08) 2px,
+    transparent 2px,
+    transparent 6px
+  );
+  animation: redline-scan 1.4s linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .redline-overlay,
+  .lattice-indeterminate,
+  .lattice-fade-in,
+  .toast-enter {
+    animation: none;
+  }
+}
