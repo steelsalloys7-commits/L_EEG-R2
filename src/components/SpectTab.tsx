@@ -143,9 +143,9 @@ export const SpectTab: React.FC<SpectTabProps> = ({
       {/* 6-Path SPECT Room Sensor Dashboard */}
       <HudCard accent="green">
         <SectionHeader
-          title="6-Path SPECT Room Sensor Bus"
-          subtitle={`Health ${state.spectSensorHealthPct}% · ${state.spectSensorPackets} local packets`}
-          rightText={state.spectSensorStreaming ? 'STREAMING' : 'PAUSED'}
+          title="6-Path SPECT Room Sensor Bus (Simulated)"
+          subtitle={`Health ${state.spectSensorHealthPct}% · ${state.spectSensorPackets} simulated browser packets`}
+          rightText={state.spectSensorStreaming ? 'SIM STREAM' : 'PAUSED'}
           rightColor={state.spectSensorStreaming ? '#00FF9D' : '#FFAA00'}
         />
 
@@ -234,7 +234,7 @@ export const SpectTab: React.FC<SpectTabProps> = ({
       <HudCard>
         <SectionHeader
           title="SPECT Stat Snapshots"
-          subtitle="Persisted in browser localStorage vault"
+          subtitle="Browser localStorage only (not Android Room/Keystore)"
           rightText={`${vault.spectStats.length} rows`}
           rightColor="#00F3FF"
         />
@@ -280,7 +280,7 @@ export const SpectTab: React.FC<SpectTabProps> = ({
       <HudCard>
         <SectionHeader
           title="SPECT Room Records"
-          subtitle="Room-equivalent local audit ledger"
+          subtitle="localStorage audit ledger (not Room/Keystore encrypted)"
           rightText={`${vault.spectRoomRecords.length} rows`}
           rightColor="#00FF9D"
         />

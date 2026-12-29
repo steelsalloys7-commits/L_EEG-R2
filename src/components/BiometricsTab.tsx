@@ -40,9 +40,9 @@ export const BiometricsTab: React.FC<BiometricsTabProps> = ({
       {/* as[core] Real-Time RGB Stream */}
       <HudCard accent="cyan">
         <SectionHeader
-          title="as[core] RGB Biometric Stream"
-          subtitle={`${asCore.asCoreToken} · Balance ${asCore.rgbChromaticBalancePct}%`}
-          rightText={state.asCoreStreamActive ? `${state.asCoreCadenceHz} Hz Live` : 'Paused'}
+          title="as[core] RGB Biometric Stream (Simulated)"
+          subtitle={`${asCore.asCoreToken} · Balance ${asCore.rgbChromaticBalancePct}% · no physical BLE/EEG hardware`}
+          rightText={state.asCoreStreamActive ? `${state.asCoreCadenceHz} Hz Sim` : 'Paused'}
           rightColor={state.asCoreStreamActive ? '#00FF9D' : '#FFAA00'}
         />
 

@@ -512,8 +512,8 @@ export const TunnelTab: React.FC<TunnelTabProps> = ({
       {/* Local-Only Paths Interconnect */}
       <HudCard accent={state.localInterconnectState.checkPassTrueOnly ? 'green' : 'pink'}>
         <SectionHeader
-          title="Local-Only Interconnect"
-          subtitle={state.localInterconnectState.statusSummary}
+          title="Local-Only Interconnect (Browser Sim)"
+          subtitle={`${state.localInterconnectState.statusSummary} · native enforcement lives in :app`}
           rightText={state.localInterconnectState.assertionToken}
           rightColor={state.localInterconnectState.checkPassTrueOnly ? '#00FF9D' : '#FF0055'}
         />

@@ -21,6 +21,7 @@ import {
   executeThreeStepAutoUpdate,
 } from '../services/opsUpdateService';
 import { loadWorkbenchPrefs, saveWorkbenchPrefs } from '../services/storageService';
+import { AndroidCompatibilityPanel } from './AndroidCompatibilityPanel';
 import { HudCard, SectionHeader } from './HudPrimitives';
 import { ProcessingOverlayStatus } from './LatticeProcessingOverlay';
 
@@ -265,11 +266,14 @@ export const OpsTab: React.FC<OpsTabProps> = ({
 
   return (
     <div className="space-y-3 p-3 pb-6">
+      {/* Android Compatibility & Native Reconciliation Readout */}
+      <AndroidCompatibilityPanel onToast={onToast} />
+
       {/* 3-Step Auto-Updater Simulator + GitHub Actions Workflow Note */}
       <HudCard accent={updateReport.ok ? 'green' : 'amber'}>
         <SectionHeader
-          title="3-Step Auto-Updater (Sync · Rebuild · Restart)"
-          subtitle="Matches .github/workflows/auto-update-3step.yml (nightly 01:00 UTC) · local dry-run"
+          title="3-Step Auto-Updater (Browser Simulation)"
+          subtitle="Mirrors auto-update-3step.yml (safe dry-run · pinned @v4 · dist/ SHA-256)"
           rightText={updateReport.ok ? 'PASS' : 'ROLLED BACK'}
           rightColor={updateReport.ok ? '#00FF9D' : '#FFAA00'}
         />

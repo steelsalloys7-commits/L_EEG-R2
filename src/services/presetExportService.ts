@@ -1,4 +1,5 @@
 import { AxiomState } from '../hooks/useAxiomEngine';
+import { ANDROID_COMPAT_MATRIX } from './androidCompatibility';
 import { METALLURGIA_PRESETS } from './codexDataService';
 import { sha256Hex } from './cryptoService';
 import { DEFAULT_INPUT_A, DEFAULT_INPUT_B } from './controlRoomService';
@@ -405,7 +406,16 @@ export function exportAuditMarkdown(state: AxiomState, vault: LocalVaultState, a
     `- Script Verifications: ${vault.scriptVerifications.length}`,
     `- Unicritic Verdicts: ${vault.unicriticVerdicts.length}`,
     `- Unicritic Drift Logs: ${vault.unicriticDriftLogs.length}`,
-    `- Latest SHA-256 Digest: \`${state.computedSha256}\``,
+    `- Latest SHA-256 Digest: \`${state.computedSha256}\` (simulated client digest — not an APK integrity seal)`,
+    ``,
+    `## Native Android Reconciliation (API 29–36)`,
+    `> Web preview binds \`0.0.0.0:3000\` and persists data in \`localStorage\`; native enforcement lives in the separate \`:app\` Kotlin module (\`127.0.0.1:8420\` loopback ODM client).`,
+    ``,
+    `| Priority | Component | Web Root | Native :app | Status |`,
+    `| --- | --- | --- | --- | --- |`,
+    ...ANDROID_COMPAT_MATRIX.map(
+      (r) => `| ${r.priority} | ${r.component} | ${r.webStatus} | ${r.androidStatus} | ${r.statusKind} |`
+    ),
   ].join('\n');
   downloadBlob(md, `sy4-eeg-audit-${Date.now()}.md`, 'text/markdown');
 }

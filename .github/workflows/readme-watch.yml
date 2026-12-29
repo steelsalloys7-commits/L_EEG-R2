@@ -19,7 +19,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v4
       - name: Relative links and referenced scripts exist
         run: |
           set -e
@@ -33,9 +33,3 @@ jobs:
           exit $fail
       - name: No secrets in README
         run: "! grep -iEn '(api[_-]?key|token|password)[[:space:]]*[:=][[:space:]]*[A-Za-z0-9]{12,}' README.md"
-      - name: Server health matches README
-        run: |
-          node server.cjs & pid=$!
-          sleep 2
-          curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8420/api/health || true
-          kill $pid

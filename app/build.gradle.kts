@@ -1,0 +1,71 @@
+plugins {
+    alias(libs.plugins.android.application)
+    alias(libs.plugins.kotlin.android)
+}
+
+android {
+    namespace = "com.steelsalloys.leeg"
+    compileSdk = 36
+
+    defaultConfig {
+        applicationId = "com.steelsalloys.leeg"
+        minSdk = 29
+        targetSdk = 36
+        versionCode = 1
+        versionName = "2.0.0-p1"
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+    }
+
+    flavorDimensions += "network"
+    productFlavors {
+        create("offline") {
+            dimension = "network"
+            buildConfigField("String", "NET_PROFILE", "\"OFFLINE\"")
+            buildConfigField("String", "ODM_BASE_URL", "\"http://127.0.0.1:8420\"")
+            buildConfigField("Boolean", "ALLOW_ONLINE_EGRESS", "false")
+        }
+        create("lan") {
+            dimension = "network"
+            buildConfigField("String", "NET_PROFILE", "\"LAN\"")
+            buildConfigField("String", "ODM_BASE_URL", "\"http://127.0.0.1:8420\"")
+            buildConfigField("Boolean", "ALLOW_ONLINE_EGRESS", "false")
+        }
+        create("online") {
+            dimension = "network"
+            buildConfigField("String", "NET_PROFILE", "\"ONLINE\"")
+            buildConfigField("String", "ODM_BASE_URL", "\"http://127.0.0.1:8420\"")
+            buildConfigField("Boolean", "ALLOW_ONLINE_EGRESS", "true")
+        }
+    }
+
+    buildTypes {
+        release {
+            isMinifyEnabled = false
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro"
+            )
+        }
+    }
+
+    buildFeatures {
+        buildConfig = true
+    }
+
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+
+    kotlinOptions {
+        jvmTarget = "17"
+    }
+
+    testOptions {
+        unitTests.isReturnDefaultValues = true
+    }
+}
+
+dependencies {
+    testImplementation(libs.junit)
+}

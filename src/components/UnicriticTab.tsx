@@ -188,8 +188,8 @@ export const UnicriticTab: React.FC<UnicriticTabProps> = ({
       {/* Tripartite Authority Gate Simulator */}
       <HudCard accent="purple">
         <SectionHeader
-          title="Tripartite Authority Gate"
-          subtitle="Ω Moral > Δ Press/Media > ◈ Institutional (4-phase intercycle)"
+          title="Tripartite Authority Gate (Browser Sim)"
+          subtitle="Ω Moral > Δ Press/Media > ◈ Institutional · native Kotlin port in :app"
           rightText={gateResult.gateResult.action}
           rightColor={
             gateResult.gateResult.action === 'ALLOW_SIGN'

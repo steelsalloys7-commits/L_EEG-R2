@@ -1,29 +1,58 @@
-# SY4-EEG BlockMind (React Web Edition)
+# L_EEG-R2 / SY4-EEG BlockMind (Dual-Track Repository)
 
-A React, Vite, TypeScript, and Tailwind CSS rewrite of the **SY4-EEG BlockMind** Android application. The app runs fully client-side in offline, zero-secret mode with real-time WebGL fragment shaders, deterministic security policy simulators, and `localStorage` persistence.
+This repository maintains **two clearly separated tracks** side by side:
 
-## Features
+1. **Web Reference Track (repository root)** — React 19, Vite 6, TypeScript, and Tailwind CSS interactive cockpit featuring real-time WebGL shaders, the **Sub-Threshold Lattice II** mesh animation, preset/export tooling, and browser-side simulators.
+2. **Native Android Track (`:app`, API 29–36)** — Restored **P0–P1 Kotlin foundation** with Gradle configuration, loopback-only network security policy, `TripartiteAuthorityGate`, `ShieldLowstackPolicy`, `NetworkPolicy`, `PressureBandChecks`, `OdmLoopbackClient`, and JUnit unit tests.
 
-- **WebGL Raymarch Viewport**: Interactive GLSL viewport running four ported shaders (`Hex Reflex Core`, `Mandelbulb 3D`, `Voronoi Lattice`, and `Crystal Neural`) with orbital pointer drag, Screen Filter Ant 2D canvas overlay, image texture projection, and Unicritic chromatic drift distortion.
-- **Tunnel Tab**: Frame telemetry sparklines, fracture injection, self-heal repackaging, 10-second WebGL benchmark sweep, rotating frequency & GLSL gate controls, Atlas Knowability 7-band FFT view, ODM allowlist command simulator, and local-only 6-node interconnect gate checks.
-- **EEG / RGB Tab**: `as[core]` RGB biometric stream simulation with channel pulses and gains, RGB cognitive mode presets, 5-band EEG sliders (`delta`..`gamma`), Contract Phase & `Osa A-X-00..09` matrix, and Unicircle symbolic pressure hint lookup.
-- **Unicritic Tab**: Live Tri-Axis consensus verdict (`OPTIMAL` / `ADMONITIO` / `CRITICUS`), drift stress injection, single-axis and full remediation, interactive Tripartite Authority Gate 4-phase simulator, Shield-Lowstack 3-plane policy tester, and persisted verdict ledger.
-- **Codex Tab**: Pure-JS SHA-256 script sanitizer and verifier (`Čištění skriptu SHA-256`), Paid-vs-Free corporate decay simulator, Metallurgia anti-magnetic alloy presets, licensing drift/self-correct guard, Lex Forensica tables, and a searchable 13-entry Rust/OpenAPI catalog.
-- **SPECT Tab**: Inverted developer stats (`1000 / ms` FPS and stability index), 6-path SPECT room sensor bus monitor with filtering and sparklines, persisted `localStorage` record tables, clear-all confirmation, and JSON vault export.
-- **Interactive Modals**: GLSL shader source viewer, 10-second benchmark report, sandboxed local profiler HTML viewer, Protocol O deterministic probe runner with volatile in-memory session certificate, and Screen Filter Ant Studio with procedural 512px lattice generator and local image upload.
+> **Security & Compatibility Distinction**
+> Browser `localStorage` (`sy4_eeg_blockmind_vault_v1`), simulated SHA-256 verdicts, and simulated BLE/EEG/ODM panels are **web preview simulations only**. They are not equivalent to Android Room, Android Keystore, physical sensor drivers, or APK integrity seals. The Vite development/preview server binds `0.0.0.0:3000`, which is separate from the native Android loopback-only ODM endpoint (`http://127.0.0.1:8420/api/health`).
 
-## Local Persistence & Simulation Notes
+## Web Reference Track Features
 
-- **Zero-Secret / Offline Mode**: No API keys, cloud services, or external network requests are required.
-- **Storage**: Records that originally lived in Android Room SQLite are persisted in browser `localStorage` under `sy4_eeg_blockmind_vault_v1`.
-- **Hardware & Native Stubs**: Native Android BLE/IMU sensors, Termux shell execution, and audio hardware synthesis are replaced by deterministic browser simulations.
+- **WebGL Raymarch Viewport & Lattice II**: Four compiled GLSL shaders (`Hex Reflex Core`, `Mandelbulb 3D`, `Voronoi Lattice`, `Crystal Neural`) plus the interactive **Sub-Threshold Lattice II** loading, processing, and ambient overlay.
+- **8 HUD Subsystems**: `Tunnel`, `EEG / RGB`, `Unicritic`, `Codex`, `SPECT`, `Control`, `OFSM` (exact Three-OFSM model + client BFS verifier), and `Ops` (3-Step Auto-Updater simulator + **Android Compatibility Matrix**).
+- **Preset & Export Hub**: Built-in and custom `localStorage` presets with `.json`, `.csv`, and `.md` exports (including the native Android API 29–36 reconciliation summary).
 
-## Scripts
+## Native Android Foundation (`:app`, P0–P1)
+
+- **SDK Targets**: `minSdk = 29` (Android 10), `compileSdk = 36`, `targetSdk = 36` (Android 16).
+- **Product Flavors**: `offline` (default, air-gapped loopback only), `lan`, and `online` (allowlisted HTTPS host only).
+- **Implemented in P0–P1** (pending GitHub Actions / local Android SDK execution):
+  - Gradle root configuration, version catalog (`gradle/libs.versions.toml`), `gradlew`, and `:app` build script.
+  - `MainActivity` honest foundation status screen + API 29–36 BLE permission manifest.
+  - Kotlin ports + JUnit tests: `TripartiteAuthorityGate`, `ShieldLowstackPolicy`, `NetworkPolicy`, `PressureBandChecks`, and `OdmLoopbackClient` (fail-closed `127.0.0.1` / `localhost` health client).
+- **Deferred (not yet implemented)**:
+  - **P2**: Compose Assistant UI and `RoleManager.ROLE_ASSISTANT` / assist activity.
+  - **P3**: `VoiceInteractionService`, offline speech recognition, and TTS.
+  - **P4**: User-approved Android device action adapters, Room + Keystore encrypted vault, and physical BLE/IMU sensor drivers.
+
+## Verification Commands
+
+### Web Application (root)
 
 ```bash
 npm install
 npm run dev      # Starts Vite dev server on http://0.0.0.0:3000
 npm run lint     # Runs tsc --noEmit
-npm run build    # Builds production bundle
+npm run build    # Builds production bundle into ./dist
 npm run preview  # Previews production bundle
 ```
+
+### Native Android (`:app`, requires Android SDK + JDK 17 + Gradle 8.11.1 or CI)
+
+```bash
+scripts/android_dev.sh all              # Unit tests, offline debug APK build, SHA256SUMS verify
+scripts/android_dev.sh install          # Install and launch offline debug APK via adb
+scripts/ble_permission_check.sh         # Verify API-appropriate BLE permissions on target device
+```
+
+If `gradle/wrapper/gradle-wrapper.jar` is not yet generated locally, `gradlew` and `scripts/android_dev.sh` fall back to system `gradle` (provided automatically by GitHub Actions `gradle/actions/setup-gradle`). To generate the wrapper jar locally with Gradle 8.11.1 installed, run `gradle wrapper`.
+
+## GitHub Actions Workflows
+
+- `.github/workflows/android.yml` — Pinned Actions (`checkout@v4`, `setup-java@v4`, `setup-android@v3`, `setup-gradle@v4`, `upload-artifact@v4`, `android-emulator-runner@v2.38.0`); builds `:app`, runs unit tests, seals & verifies real APK `SHA256SUMS`, and runs an emulator matrix on **API 30** and **API 36**.
+- `.github/workflows/static.yml` — Single Vite build deploying `./dist` to GitHub Pages.
+- `.github/workflows/jekyll-gh-pages.yml` — Manual dispatch only (prevents Pages concurrency conflicts).
+- `.github/workflows/readme-watch.yml` — Validates relative Markdown links, referenced scripts, and no hardcoded secrets (removed the obsolete `server.cjs` check).
+- `.github/workflows/auto-update-3step.yml` — Safe dry-run nightly 3-Step Auto-Updater pinned to `@v4`, backed by `scripts/auto_update_3step.sh` (hashing real Vite `dist/` outputs). See [Auto-Update & Jekyll Workflow Review](./docs/AUTO_UPDATE_REVIEW.md).
