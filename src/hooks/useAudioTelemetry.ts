@@ -19,6 +19,7 @@ import {
   isMicCaptureSupported,
   isWebAudioSupported,
 } from '../services/audioTelemetryService';
+import { probeUrl } from '../services/probeEndpoint';
 
 export const MAX_AUDIO_HISTORY_SAMPLES = 180;
 
@@ -173,7 +174,7 @@ export function useAudioTelemetry(): AudioTelemetryController {
       es = null;
       setProbeStatus((prev) => (prev === 'LIVE' ? 'LIVE' : 'CONNECTING'));
 
-      fetch('/api/wave-probe/state', { cache: 'no-store' })
+      fetch(probeUrl('/api/wave-probe/state'), { cache: 'no-store' })
         .then(async (res) => {
           if (!res.ok) throw new Error(`HTTP ${res.status}`);
           return (await res.json()) as WaveProbeSnapshot;
@@ -183,12 +184,12 @@ export function useAudioTelemetry(): AudioTelemetryController {
           if (!disposed) {
             connected = false;
             setProbeStatus('OFFLINE');
-            setProbeError('Backend wave probe unreachable (/api/wave-probe/state).');
+            setProbeError(`Backend wave probe unreachable (${probeUrl('/api/wave-probe/state')}).`);
           }
         });
 
       try {
-        es = new EventSource('/api/wave-probe/stream');
+        es = new EventSource(probeUrl('/api/wave-probe/stream'));
         es.addEventListener('wave_round', (ev) => {
           try {
             const snap = JSON.parse((ev as MessageEvent<string>).data) as WaveProbeSnapshot;
@@ -357,7 +358,7 @@ export function useAudioTelemetry(): AudioTelemetryController {
     let activeSnap = probeState;
     if (!activeSnap) {
       try {
-        const res = await fetch('/api/wave-probe/state', { cache: 'no-store' });
+        const res = await fetch(probeUrl('/api/wave-probe/state'), { cache: 'no-store' });
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         activeSnap = (await res.json()) as WaveProbeSnapshot;
         setProbeState(activeSnap);
@@ -365,7 +366,7 @@ export function useAudioTelemetry(): AudioTelemetryController {
         setProbeError(null);
       } catch {
         setProbeStatus('OFFLINE');
-        setErrorMsg('Cannot start locked Synth: backend wave probe (/api/wave-probe/state) is offline.');
+        setErrorMsg(`Cannot start locked Synth: backend wave probe (${probeUrl('/api/wave-probe/state')}) is offline.`);
         return;
       }
     }
@@ -388,7 +389,7 @@ export function useAudioTelemetry(): AudioTelemetryController {
   const postProbeCycle = useCallback(async (body: Record<string, string>) => {
     setProbeError(null);
     try {
-      const res = await fetch('/api/wave-probe/cycle', {
+      const res = await fetch(probeUrl('/api/wave-probe/cycle'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(body),
