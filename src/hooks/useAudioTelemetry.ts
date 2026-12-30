@@ -129,18 +129,23 @@ export function useAudioTelemetry(): AudioTelemetryController {
     };
   }, []);
 
+  // Latest probe snapshot ref so hidden tabs skip React re-renders while keeping audio locked
+  const latestProbeSnapRef = useRef<WaveProbeSnapshot | null>(null);
+
   // Subscribe asynchronously to backend Wave-Round Probe via SSE (+ bootstrap fetch)
   useEffect(() => {
     if (typeof window === 'undefined') return;
     let disposed = false;
     let es: EventSource | null = null;
     let reconnectTimer: number | null = null;
+    let connected = false;
 
     const applySnapshot = (snap: WaveProbeSnapshot) => {
       if (disposed) return;
-      setProbeState(snap);
-      setProbeStatus('LIVE');
-      setProbeError(null);
+      latestProbeSnapRef.current = snap;
+      connected = true;
+
+      // Always push live DSP updates straight to the native Web Audio thread — even when hidden
       if (sourceRef.current === 'SYNTH' && engineRef.current) {
         engineRef.current.applyProbeTarget({
           target: snap.target,
@@ -149,10 +154,23 @@ export function useAudioTelemetry(): AudioTelemetryController {
           monitorGain: monitorGainRef.current,
         });
       }
+
+      // Skip unnecessary React reconciliation while tab/screen is hidden to save battery overnight
+      if (!document.hidden) {
+        setProbeState(snap);
+        setProbeStatus('LIVE');
+        setProbeError(null);
+      }
     };
 
     const connect = () => {
       if (disposed) return;
+      if (reconnectTimer !== null) {
+        window.clearTimeout(reconnectTimer);
+        reconnectTimer = null;
+      }
+      es?.close();
+      es = null;
       setProbeStatus((prev) => (prev === 'LIVE' ? 'LIVE' : 'CONNECTING'));
 
       fetch('/api/wave-probe/state', { cache: 'no-store' })
@@ -163,6 +181,7 @@ export function useAudioTelemetry(): AudioTelemetryController {
         .then(applySnapshot)
         .catch(() => {
           if (!disposed) {
+            connected = false;
             setProbeStatus('OFFLINE');
             setProbeError('Backend wave probe unreachable (/api/wave-probe/state).');
           }
@@ -180,6 +199,7 @@ export function useAudioTelemetry(): AudioTelemetryController {
         });
         es.onerror = () => {
           if (disposed) return;
+          connected = false;
           setProbeStatus('OFFLINE');
           setProbeError('Backend wave probe SSE stream disconnected — retrying…');
           es?.close();
@@ -193,12 +213,43 @@ export function useAudioTelemetry(): AudioTelemetryController {
       }
     };
 
+    const handleVisibilityOrFocus = () => {
+      if (disposed) return;
+      if (sourceRef.current !== 'OFF') {
+        void engineRef.current?.ensureRunning();
+      }
+      if (!document.hidden) {
+        if (latestProbeSnapRef.current) {
+          setProbeState(latestProbeSnapRef.current);
+          if (connected) {
+            setProbeStatus('LIVE');
+            setProbeError(null);
+          }
+        }
+        if (!connected || !es) {
+          connect();
+        }
+      }
+    };
+
+    const handleOnline = () => {
+      if (!disposed && !connected) connect();
+    };
+
     connect();
+    document.addEventListener('visibilitychange', handleVisibilityOrFocus);
+    window.addEventListener('focus', handleVisibilityOrFocus);
+    window.addEventListener('pageshow', handleVisibilityOrFocus);
+    window.addEventListener('online', handleOnline);
 
     return () => {
       disposed = true;
       es?.close();
       if (reconnectTimer !== null) window.clearTimeout(reconnectTimer);
+      document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
+      window.removeEventListener('focus', handleVisibilityOrFocus);
+      window.removeEventListener('pageshow', handleVisibilityOrFocus);
+      window.removeEventListener('online', handleOnline);
     };
   }, []);
 
@@ -231,14 +282,31 @@ export function useAudioTelemetry(): AudioTelemetryController {
     };
   }, []);
 
-  // Single 60 FPS sampler feeding canvas/meter subscribers + throttled (~12 Hz) React UI state
+  // Visibility-aware 60 FPS sampler: automatically pauses canvas/FFT work when tab is hidden
+  // while leaving the native Web Audio thread playing smoothly in the background.
   useEffect(() => {
     if (source === 'OFF') {
       listenersRef.current.forEach((fn) => fn(EMPTY_TELEMETRY_FRAME));
       return;
     }
 
+    const startLoop = () => {
+      if (rafRef.current !== null || document.hidden) return;
+      rafRef.current = requestAnimationFrame(tick);
+    };
+
+    const stopLoop = () => {
+      if (rafRef.current !== null) {
+        cancelAnimationFrame(rafRef.current);
+        rafRef.current = null;
+      }
+    };
+
     const tick = (now: number) => {
+      if (document.hidden) {
+        rafRef.current = null;
+        return;
+      }
       const engine = engineRef.current;
       if (!engine) return;
       const next = engine.sample();
@@ -265,12 +333,19 @@ export function useAudioTelemetry(): AudioTelemetryController {
       rafRef.current = requestAnimationFrame(tick);
     };
 
-    rafRef.current = requestAnimationFrame(tick);
-    return () => {
-      if (rafRef.current !== null) {
-        cancelAnimationFrame(rafRef.current);
-        rafRef.current = null;
+    const onVisibility = () => {
+      if (document.hidden) {
+        stopLoop();
+      } else {
+        startLoop();
       }
+    };
+
+    startLoop();
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      stopLoop();
+      document.removeEventListener('visibilitychange', onVisibility);
     };
   }, [source]);
 
@@ -438,6 +513,72 @@ export function useAudioTelemetry(): AudioTelemetryController {
     const payload = historyRef.current.length > 0 ? historyRef.current : [frameToSnapshot(frame)];
     downloadAudioTelemetryJson(payload);
   }, [frame]);
+
+  // Register OS Media Session controls so background/lock-screen playback stays alive cleanly
+  useEffect(() => {
+    if (typeof navigator === 'undefined' || !('mediaSession' in navigator)) return;
+    const ms = navigator.mediaSession;
+    if (source === 'OFF' || source === 'MIC') {
+      ms.playbackState = 'none';
+      try {
+        ms.setActionHandler('play', null);
+        ms.setActionHandler('pause', null);
+        ms.setActionHandler('stop', null);
+        ms.setActionHandler('nexttrack', null);
+      } catch {
+        // Ignore unsupported action handler clear
+      }
+      return;
+    }
+
+    const modeTitle =
+      source === 'FILE'
+        ? fileName || 'Local Audio File'
+        : probeState?.probeMode === 'SLEEP'
+          ? 'Overnight Sleep · Gentle Binaural'
+          : 'Deliberate Focus · Binaural Probe';
+    const artist =
+      source === 'FILE'
+        ? 'SY4-EEG Audio Telemetry'
+        : probeState
+          ? `${probeState.roundLabel} · ${probeState.target.carrierHz.toFixed(1)} Hz`
+          : 'SY4-EEG Wave-Round Probe';
+
+    if (typeof MediaMetadata !== 'undefined') {
+      ms.metadata = new MediaMetadata({
+        title: modeTitle,
+        artist,
+        album: 'L_EEG-R2 Audio Engine',
+      });
+    }
+    ms.playbackState = source === 'FILE' ? (filePlaying ? 'playing' : 'paused') : monitorEnabled ? 'playing' : 'paused';
+
+    const safeSet = (action: MediaSessionAction, handler: MediaSessionActionHandler | null) => {
+      try {
+        ms.setActionHandler(action, handler);
+      } catch {
+        // Unsupported MediaSessionAction in this browser
+      }
+    };
+
+    safeSet('play', () => {
+      void engineRef.current?.ensureRunning();
+      if (source === 'FILE') {
+        void toggleFilePlay();
+      } else {
+        setMonitorEnabled(true);
+      }
+    });
+    safeSet('pause', () => {
+      if (source === 'FILE') {
+        void toggleFilePlay();
+      } else {
+        setMonitorEnabled(false);
+      }
+    });
+    safeSet('stop', () => stop());
+    safeSet('nexttrack', source === 'SYNTH' ? () => void advanceProbeRound() : null);
+  }, [source, fileName, filePlaying, monitorEnabled, probeState?.probeMode, probeState?.roundLabel, probeState?.target.carrierHz, toggleFilePlay, stop, advanceProbeRound]);
 
   return {
     source,

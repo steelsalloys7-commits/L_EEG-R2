@@ -125,6 +125,15 @@ export function isMicCaptureSupported(): boolean {
   return typeof navigator !== 'undefined' && Boolean(navigator.mediaDevices?.getUserMedia);
 }
 
+export interface AudioEngineDiagnostics {
+  contextState: AudioContextState | 'uninitialized';
+  sampleRate: number;
+  fftSize: number;
+  baseLatencyMs: number | null;
+  outputLatencyMs: number | null;
+  mode: AudioSourceMode;
+}
+
 export interface AudioTelemetryEngine {
   startSynth: (opts: AudioSynthLockOptions) => Promise<void>;
   applyProbeTarget: (opts: AudioSynthLockOptions) => void;
@@ -136,10 +145,12 @@ export interface AudioTelemetryEngine {
   ) => Promise<{ name: string; durationSec: number }>;
   toggleFilePlayback: () => Promise<boolean>;
   setMonitor: (enabled: boolean, gain: number) => void;
+  ensureRunning: () => Promise<void>;
   stop: () => void;
   dispose: () => void;
   sample: () => AudioTelemetryFrame;
   getSource: () => AudioSourceMode;
+  getDiagnostics: () => AudioEngineDiagnostics;
   getFileState: () => { name: string | null; playing: boolean; currentTime: number; duration: number };
 }
 
@@ -255,11 +266,35 @@ export function createAudioTelemetryEngine(fftSize = 2048): AudioTelemetryEngine
 
       timeBuf = new Float32Array(new ArrayBuffer(analyser.fftSize * 4));
       freqByteBuf = new Uint8Array(new ArrayBuffer(analyser.frequencyBinCount));
+
+      // Auto-recover if mobile OS or browser energy saver suspends/interrupts the audio thread
+      ctx.onstatechange = () => {
+        if (ctx && mode !== 'OFF' && ctx.state !== 'running' && ctx.state !== 'closed') {
+          ctx.resume().catch(() => {
+            // Browser requires user gesture if auto-resume is blocked; retried on focus/visibility
+          });
+        }
+      };
     }
-    if (ctx.state === 'suspended') {
-      await ctx.resume();
+    if (ctx.state !== 'running' && ctx.state !== 'closed') {
+      try {
+        await ctx.resume();
+      } catch {
+        // Ignore transient resume errors when resuming from background lock
+      }
     }
     return { ctx, analyser: analyser!, monitor: monitorGainNode! };
+  };
+
+  const ensureRunning = async () => {
+    if (!ctx || mode === 'OFF' || ctx.state === 'closed') return;
+    if (ctx.state !== 'running') {
+      try {
+        await ctx.resume();
+      } catch {
+        // Safe no-op if OS audio session is temporarily locked
+      }
+    }
   };
 
   const teardownSource = (keepFileElement = false) => {
@@ -683,6 +718,78 @@ export function createAudioTelemetryEngine(fftSize = 2048): AudioTelemetryEngine
   };
 
   const stop = () => {
+    // Capture & smoothly fade out active synth nodes so stopping never clicks or pops
+    if (mode === 'SYNTH' && ctx && synthFadeGain) {
+      const oldOscs = [oscLeft, oscRight, oscSub, oscHarmonic, oscBeat, oscPan];
+      const oldNodes = [
+        leftGain,
+        rightGain,
+        leftPanner,
+        rightPanner,
+        subGain,
+        harmonicGain,
+        shimmerPanner,
+        panDepthGain,
+        pulseGain,
+        beatDepthGain,
+        preFilterPad,
+        warmthFilter,
+        perceptualGain,
+        limiter,
+        synthFadeGain,
+      ];
+      try {
+        synthFadeGain.gain.setTargetAtTime(0, ctx.currentTime, 0.014);
+      } catch {
+        // Ignore fade scheduling edge case
+      }
+      // Detach active references immediately so a rapid restart never collides with old nodes
+      oscLeft = null;
+      oscRight = null;
+      oscSub = null;
+      oscHarmonic = null;
+      oscBeat = null;
+      oscPan = null;
+      leftGain = null;
+      rightGain = null;
+      leftPanner = null;
+      rightPanner = null;
+      subGain = null;
+      harmonicGain = null;
+      shimmerPanner = null;
+      panDepthGain = null;
+      pulseGain = null;
+      beatDepthGain = null;
+      preFilterPad = null;
+      warmthFilter = null;
+      perceptualGain = null;
+      limiter = null;
+      synthFadeGain = null;
+      sourceNode = null;
+      mode = 'OFF';
+      for (let i = 0; i < peakHolds.length; i += 1) peakHolds[i] = 0;
+      setMonitor(false, 0);
+
+      window.setTimeout(() => {
+        for (const osc of oldOscs) {
+          try {
+            osc?.stop();
+          } catch {
+            // Ignore already stopped oscillator
+          }
+          osc?.disconnect();
+        }
+        for (const n of oldNodes) {
+          try {
+            n?.disconnect();
+          } catch {
+            // Ignore disconnect edge case
+          }
+        }
+      }, 65);
+      return;
+    }
+
     teardownSource();
     setMonitor(false, 0);
   };
@@ -835,10 +942,23 @@ export function createAudioTelemetryEngine(fftSize = 2048): AudioTelemetryEngine
     startFile,
     toggleFilePlayback,
     setMonitor,
+    ensureRunning,
     stop,
     dispose,
     sample,
     getSource: () => mode,
+    getDiagnostics: () => ({
+      contextState: ctx ? ctx.state : 'uninitialized',
+      sampleRate: ctx ? ctx.sampleRate : 48000,
+      fftSize: analyser ? analyser.fftSize : fftSize,
+      baseLatencyMs:
+        ctx && typeof ctx.baseLatency === 'number' ? Number((ctx.baseLatency * 1000).toFixed(2)) : null,
+      outputLatencyMs:
+        ctx && typeof (ctx as AudioContext & { outputLatency?: number }).outputLatency === 'number'
+          ? Number((((ctx as AudioContext & { outputLatency?: number }).outputLatency ?? 0) * 1000).toFixed(2))
+          : null,
+      mode,
+    }),
     getFileState: () => ({
       name: fileName,
       playing: Boolean(audioEl && !audioEl.paused),
