@@ -210,9 +210,15 @@ jobs:
 
       - name: Enable KVM
         run: |
-          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
-          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
-          if [ -e /dev/kvm ]; then sudo chmod 666 /dev/kvm; fi
+          if [ -e /dev/kvm ]; then
+            echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules >/dev/null || true
+            sudo udevadm control --reload-rules >/dev/null 2>&1 || true
+            sudo udevadm trigger --name-match=kvm >/dev/null 2>&1 || true
+            sudo chmod 666 /dev/kvm || true
+            echo "[android-ci] /dev/kvm enabled"
+          else
+            echo "::warning::/dev/kvm not found on runner; Android emulator may fail or run slowly."
+          fi
 
       - name: Install, check BLE permissions & test ACTION_ASSIST
         if: hashFiles('app/build/outputs/apk/offline/debug/*.apk') != ''
@@ -220,11 +226,26 @@ jobs:
         uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
         with:
           api-level: ${{ matrix.api-level }}
-          target: default
+          target: google_apis
           arch: x86_64
           disable-animations: true
-          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio
           script: |
+            echo "[android-ci] Waiting for Android boot completion..."
+            adb wait-for-device
+            boot_ok=0
+            for i in $(seq 1 60); do
+              if [ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = "1" ]; then
+                boot_ok=1
+                break
+              fi
+              sleep 2
+            done
+            if [ "$boot_ok" -ne 1 ]; then
+              echo "ERROR: Emulator did not finish booting within 120s." >&2
+              exit 1
+            fi
+            echo "[android-ci] Booted API $(adb shell getprop ro.build.version.sdk | tr -d '\r')"
             scripts/android_dev.sh install
             scripts/ble_permission_check.sh
             scripts/android_dev.sh assist-check
@@ -234,6 +255,8 @@ jobs:
         run: |
           mkdir -p ci-logs
           adb logcat -d > ci-logs/logcat-api-${{ matrix.api-level }}.txt 2>&1 || true
+          adb shell dumpsys package com.steelsalloys.leeg > ci-logs/package-api-${{ matrix.api-level }}.txt 2>&1 || true
+          adb shell pm list packages > ci-logs/packages-api-${{ matrix.api-level }}.txt 2>&1 || true
 
       - uses: actions/upload-artifact@v4
         if: failure()

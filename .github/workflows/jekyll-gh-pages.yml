@@ -1,6 +1,7 @@
 name: Deploy Jekyll (Manual Only)
 
 # Disabled on push to prevent competing with static.yml on the "pages" concurrency group.
+# Requires Settings -> Pages -> Source: GitHub Actions.
 on:
   workflow_dispatch:
 
@@ -16,16 +17,30 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+
+      - name: Verify Jekyll exclude config exists
+        run: test -f _config.yml
+
       - name: Setup Pages
         uses: actions/configure-pages@v5
+
       - name: Build with Jekyll
         uses: actions/jekyll-build-pages@v1
         with:
           source: ./
           destination: ./_site
+
+      - name: Verify built Jekyll output
+        run: |
+          test -d _site
+          echo "### Jekyll Manual Build Summary" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Output directory: \`_site\` ($(find _site -type f | wc -l) files)" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Source exclusions applied from \`_config.yml\`" >> "$GITHUB_STEP_SUMMARY"
+
       - name: Upload artifact
         uses: actions/upload-pages-artifact@v3
 
@@ -34,6 +49,7 @@ jobs:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     needs: build
     steps:
       - name: Deploy to GitHub Pages

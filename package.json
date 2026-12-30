@@ -3,12 +3,17 @@
   "private": true,
   "version": "1.0.0",
   "type": "module",
+  "engines": {
+    "node": ">=22.0.0"
+  },
   "scripts": {
     "dev": "tsx server.ts",
     "start": "node server.ts",
     "build": "vite build",
     "preview": "vite preview --host 0.0.0.0 --port 3000",
-    "lint": "tsc --noEmit"
+    "lint:client": "tsc --noEmit",
+    "lint:server": "tsc -p tsconfig.server.json --noEmit",
+    "lint": "tsc --noEmit && tsc -p tsconfig.server.json --noEmit"
   },
   "dependencies": {
     "@types/express": "^5.0.6",
@@ -20,6 +25,7 @@
   },
   "devDependencies": {
     "@tailwindcss/vite": "^4.1.6",
+    "@types/node": "^26.6.12",
     "@types/react": "^19.1.2",
     "@types/react-dom": "^19.1.2",
     "@vitejs/plugin-react": "^4.4.1",

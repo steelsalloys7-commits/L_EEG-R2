@@ -20,25 +20,43 @@ jobs:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - name: Checkout
         uses: actions/checkout@v4
-      - name: Setup Node.js
+
+      - name: Setup Node.js 22 LTS
         uses: actions/setup-node@v4
         with:
-          node-version: "20"
+          node-version: "22"
+
       - name: Install dependencies
-        run: npm install
-      - name: Type-check web app
+        run: |
+          if [ -f package-lock.json ]; then
+            npm ci --no-audit --no-fund
+          else
+            npm install --no-audit --no-fund
+          fi
+
+      - name: Type-check client and server
         run: npm run lint
+
       - name: Build Vite bundle
+        env:
+          VITE_BASE_PATH: "./"
         run: npm run build
+
+      - name: Verify built dist output
+        run: test -f dist/index.html
+
       - name: Setup Pages
         uses: actions/configure-pages@v5
+
       - name: Upload built dist artifact
         uses: actions/upload-pages-artifact@v3
         with:
           path: "./dist"
+
       - name: Deploy to GitHub Pages
         id: deployment
         uses: actions/deploy-pages@v4

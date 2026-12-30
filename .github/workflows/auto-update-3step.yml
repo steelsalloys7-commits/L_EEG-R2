@@ -12,12 +12,12 @@ on:
         default: true
         type: boolean
       push_release_tag:
-        description: "Reserved opt-in flag (defaults to false; dry-run never pushes tags)"
+        description: "Reserved opt-in flag (defaults to false; dry-run workflow uses read-only permissions)"
         required: false
         default: false
         type: boolean
       publish_github_release:
-        description: "Reserved opt-in flag (defaults to false; requires explicit write workflow)"
+        description: "Reserved opt-in flag (defaults to false; requires separate write-scoped workflow)"
         required: false
         default: false
         type: boolean
@@ -46,13 +46,18 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Setup Node.js 20 LTS
+      - name: Setup Node.js 22 LTS
         uses: actions/setup-node@v4
         with:
-          node-version: "20"
+          node-version: "22"
 
       - name: Install web dependencies
-        run: npm install
+        run: |
+          if [ -f package-lock.json ]; then
+            npm ci --no-audit --no-fund
+          else
+            npm install --no-audit --no-fund
+          fi
 
       - name: Ensure executable auto-update script
         run: chmod +x scripts/auto_update_3step.sh
@@ -70,7 +75,9 @@ jobs:
             --branch "${GITHUB_REF_NAME:-main}" \
             "${QUAL_ARGS[@]}"
 
-      - name: "Step [2/3]: Type-Check, Vite Build, Manifest & SHA-256 Sums"
+      - name: "Step [2/3]: Type-Check (Client & Server), Vite Build, Manifest & SHA-256 Sums"
+        env:
+          VITE_BASE_PATH: "./"
         run: |
           STEP2_ARGS=(
             --step 2
@@ -101,10 +108,8 @@ jobs:
             STEP3_ARGS+=(--tag "${{ inputs.release_tag }}")
           fi
           if [[ "${{ inputs.push_release_tag }}" == "true" ]]; then
-            STEP3_ARGS+=(--push)
-            if [[ "${{ inputs.publish_github_release }}" == "true" ]]; then
-              STEP3_ARGS+=(--github-release)
-            fi
+            echo "::warning::push_release_tag is reserved in this read-only dry-run workflow; running safe dry-run without pushing."
+            STEP3_ARGS+=(--no-push)
           else
             STEP3_ARGS+=(--no-push)
           fi

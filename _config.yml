@@ -1,0 +1,33 @@
+title: L_EEG-R2 / SY4-EEG BlockMind
+description: Dual-track web reference cockpit and native Android (:app) documentation
+markdown: kramdown
+highlighter: rouge
+exclude:
+  - app/
+  - build/
+  - dist/
+  - gradle/
+  - node_modules/
+  - public/
+  - scripts/
+  - shared/
+  - src/
+  - .github/
+  - .aistudio/
+  - build.gradle.kts
+  - settings.gradle.kts
+  - gradle.properties
+  - gradlew
+  - bun.lock
+  - package.json
+  - package-lock.json
+  - tsconfig.json
+  - tsconfig.server.json
+  - vite.config.ts
+  - server.ts
+  - index.html
+  - metadata.json
+  - SPECIFICATION.md
+  - SECURITY.md
+  - CODE_OF_CONDUCT.md
+  - TERMS_AND_CONDITIONS.md

@@ -158,11 +158,19 @@ step_2() {
     exit 1
   fi
 
-  # Compute real SHA-256 checksums across built files (excluding the manifest and sum file itself)
+  # Compute real SHA-256 checksums across built files (space-safe, null-delimited)
   (
     cd "$DIST_DIR"
-    find . -type f ! -name "SHA256SUMS.release" ! -name "release-manifest.json" | sort | sed 's#^\./##' | xargs sha256sum > SHA256SUMS.release
+    find . -type f ! -name "SHA256SUMS.release" ! -name "release-manifest.json" -print0 \
+      | LC_ALL=C sort -z \
+      | xargs -0 -r sha256sum > SHA256SUMS.release
   )
+
+  if [[ ! -s "$SHA_FILE" ]]; then
+    echo "ERROR: No built files found in $DIST_DIR for SHA256SUMS.release." >&2
+    write_status "step2" "FAIL" "No built files found in dist/"
+    exit 1
+  fi
 
   local sha
   sha="$(detect_git_sha)"
@@ -181,9 +189,9 @@ step_2() {
       .filter(Boolean);
     let totalBytes = 0;
     const files = sumLines.map((line) => {
-      const m = line.match(/^([a-f0-9]{64})\s+(.+)$/);
+      const m = line.match(/^([a-f0-9]{64})\s+\*?(.+)$/);
       if (!m) return null;
-      const rel = m[2];
+      const rel = m[2].replace(/^\.\//, "");
       const size = fs.statSync(path.join(distDir, rel)).size;
       totalBytes += size;
       return { path: rel, sha256: m[1], bytes: size };

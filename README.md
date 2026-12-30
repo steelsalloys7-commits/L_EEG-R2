@@ -33,7 +33,7 @@ This repository maintains **two clearly separated tracks** side by side:
 ```bash
 npm install
 npm run dev      # Starts Vite dev server on http://0.0.0.0:3000
-npm run lint     # Runs tsc --noEmit
+npm run lint     # Type-checks client (tsconfig.json) and server + shared contracts (tsconfig.server.json)
 npm run build    # Builds production bundle into ./dist
 npm run preview  # Previews production bundle
 ```
@@ -50,8 +50,8 @@ If `gradle/wrapper/gradle-wrapper.jar` is not yet generated locally, `gradlew` a
 
 ## GitHub Actions Workflows
 
-- `.github/workflows/android.yml` — Pinned Actions (`checkout@v4`, `setup-java@v4`, `setup-android@v3`, `setup-gradle@v4`, `upload-artifact@v4`, `download-artifact@v4`, `android-emulator-runner@v2.38.0`); builds `:app` debug & optional signed/unsigned release APKs across `offline`/`lan`/`online` flavors with AGP `8.9.1` + Gradle `8.11.1`, runs unit tests & Android Lint, seals & verifies real APK `SHA256SUMS`, and verifies install + BLE permissions + `ACTION_ASSIST` on **API 30** and **API 36**. See [GitHub Upload & Android APK Build Guide](./docs/ANDROID_CI_UPLOAD_GUIDE.md).
-- `.github/workflows/static.yml` — Single Vite build deploying `./dist` to GitHub Pages.
-- `.github/workflows/jekyll-gh-pages.yml` — Manual dispatch only (prevents Pages concurrency conflicts).
-- `.github/workflows/readme-watch.yml` — Validates relative Markdown links, referenced scripts, and no hardcoded secrets (removed the obsolete `server.cjs` check).
-- `.github/workflows/auto-update-3step.yml` — Safe dry-run nightly 3-Step Auto-Updater pinned to `@v4`, backed by `scripts/auto_update_3step.sh` (hashing real Vite `dist/` outputs). See [Auto-Update & Jekyll Workflow Review](./docs/AUTO_UPDATE_REVIEW.md).
+- `.github/workflows/android.yml` — Pinned Actions (`checkout@v4`, `setup-java@v4`, `setup-android@v3`, `setup-gradle@v4`, `upload-artifact@v4`, `download-artifact@v4`, `android-emulator-runner@v2.38.0`); builds `:app` debug & optional signed/unsigned release APKs across `offline`/`lan`/`online` flavors with AGP `8.9.1` + Gradle `8.11.1`, runs unit tests & Android Lint, seals & verifies real APK `SHA256SUMS`, and verifies install + BLE permissions + `ACTION_ASSIST` on **API 30** and **API 36** (`google_apis` target, guarded KVM & boot-completion wait). See [GitHub Upload & Android APK Build Guide](./docs/ANDROID_CI_UPLOAD_GUIDE.md).
+- `.github/workflows/static.yml` — Node 22 client + server type-check and single subpath-safe Vite build deploying `./dist` to GitHub Pages.
+- `.github/workflows/jekyll-gh-pages.yml` — Manual dispatch only with `_config.yml` source exclusions (prevents Pages concurrency conflicts and JSX/Liquid build failures).
+- `.github/workflows/readme-watch.yml` — Validates relative Markdown links, referenced scripts, referenced workflows, and zero hardcoded secrets.
+- `.github/workflows/auto-update-3step.yml` — Safe dry-run nightly 3-Step Auto-Updater on Node 22 pinned to `@v4`, backed by `scripts/auto_update_3step.sh` (space-safe SHA-256 hashing of real Vite `dist/` outputs). See [Auto-Update & Jekyll Workflow Review](./docs/AUTO_UPDATE_REVIEW.md).

@@ -20,16 +20,45 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
+
       - name: Relative links and referenced scripts exist
         run: |
-          set -e
-          fail=0
-          for p in $(grep -oE '\]\(\./[^)#]+' README.md | sed 's/](\.\///'); do
-            [ -e "$p" ] || { echo "Broken link: $p"; fail=1; }
-          done
-          for s in $(grep -oE '(scripts/[A-Za-z0-9_.-]+\.sh|\./?[a-z_-]+\.sh)' README.md | sed 's#^\./##' | sort -u); do
-            [ -e "$s" ] || { echo "Missing script: $s"; fail=1; }
-          done
-          exit $fail
+          python3 - <<'PY'
+          import pathlib
+          import re
+          import sys
+          import urllib.parse
+
+          readme = pathlib.Path("README.md").read_text(encoding="utf-8")
+          missing = []
+
+          # Check relative Markdown links (handles spaces, URL encoding, and anchors)
+          for raw_target in re.findall(r'\]\(\s*(\./[^)#?\s]+(?: [^)#?\s]+)*)', readme):
+              clean = urllib.parse.unquote(raw_target.strip().strip("<>"))
+              path = pathlib.Path(clean.lstrip("./"))
+              if not path.exists():
+                  missing.append(f"Broken link: {raw_target}")
+
+          # Check referenced shell scripts under scripts/ or root-relative ./foo.sh
+          scripts = sorted(set(re.findall(r'(?<![A-Za-z0-9_./-])(?:scripts/[A-Za-z0-9_.-]+\.sh|\./[A-Za-z0-9_.-]+\.sh)', readme)))
+          for raw_script in scripts:
+              path = pathlib.Path(raw_script.lstrip("./"))
+              if not path.exists():
+                  missing.append(f"Missing script: {raw_script}")
+
+          # Check referenced workflow files under .github/workflows/
+          workflows = sorted(set(re.findall(r'\.github/workflows/[A-Za-z0-9_.-]+\.ya?ml', readme)))
+          for raw_wf in workflows:
+              if not pathlib.Path(raw_wf).exists():
+                  missing.append(f"Missing workflow: {raw_wf}")
+
+          if missing:
+              for item in missing:
+                  print(item, file=sys.stderr)
+              sys.exit(1)
+
+          print("README links, scripts, and workflow references OK")
+          PY
+
       - name: No secrets in README
         run: "! grep -iEn '(api[_-]?key|token|password)[[:space:]]*[:=][[:space:]]*[A-Za-z0-9]{12,}' README.md"
