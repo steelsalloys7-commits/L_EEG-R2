@@ -11,6 +11,7 @@ on:
       - "gradlew"
       - "scripts/android_dev.sh"
       - "scripts/ble_permission_check.sh"
+      - "scripts/ci_emulator_verify.sh"
       - ".github/workflows/android.yml"
   pull_request:
     paths:
@@ -21,6 +22,7 @@ on:
       - "gradlew"
       - "scripts/android_dev.sh"
       - "scripts/ble_permission_check.sh"
+      - "scripts/ci_emulator_verify.sh"
       - ".github/workflows/android.yml"
   workflow_dispatch:
     inputs:
@@ -66,8 +68,8 @@ jobs:
 
       - name: Validate Android CI shell scripts
         run: |
-          chmod +x gradlew scripts/android_dev.sh scripts/ble_permission_check.sh
-          for script in scripts/android_dev.sh scripts/ble_permission_check.sh; do
+          chmod +x gradlew scripts/android_dev.sh scripts/ble_permission_check.sh scripts/ci_emulator_verify.sh
+          for script in scripts/android_dev.sh scripts/ble_permission_check.sh scripts/ci_emulator_verify.sh; do
             bash -n "$script"
           done
 
@@ -312,25 +314,7 @@ jobs:
           ram-size: 2048M
           disable-animations: true
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio
-          script: |
-            echo "[android-ci] Waiting for Android boot completion..."
-            adb wait-for-device
-            boot_ok=0
-            for i in $(seq 1 60); do
-              if [ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = "1" ]; then
-                boot_ok=1
-                break
-              fi
-              sleep 2
-            done
-            if [ "$boot_ok" -ne 1 ]; then
-              echo "ERROR: Emulator did not finish booting within 120s." >&2
-              exit 1
-            fi
-            echo "[android-ci] Booted API $(adb shell getprop ro.build.version.sdk | tr -d '\r')"
-            scripts/android_dev.sh install
-            scripts/ble_permission_check.sh
-            scripts/android_dev.sh assist-check
+          script: bash scripts/ci_emulator_verify.sh
 
       - name: Collect emulator failure logs
         if: failure()
