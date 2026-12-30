@@ -16,6 +16,7 @@ import { ODM_ALLOWLIST_COMMANDS, ODM_DOMAINS, SONIC_SWAP_MODES } from '../servic
 import { SCREEN_FILTER_MODES, SHADER_PRESETS, ShaderPresetKey } from '../types/axiom';
 import { HudCard, SectionHeader, SliderRow, Sparkline } from './HudPrimitives';
 import { SubThresholdLatticeCanvas } from './SubThresholdLatticeCanvas';
+import { AudioTelemetryPanel } from './AudioTelemetryPanel';
 
 interface TunnelTabProps {
   state: AxiomState;
@@ -380,6 +381,9 @@ export const TunnelTab: React.FC<TunnelTabProps> = ({
         </div>
       </HudCard>
 
+      {/* Live Web Audio API Telemetry */}
+      <AudioTelemetryPanel />
+
       {/* Atlas Knowability & Center File-Line Spine */}
       <HudCard accent={atlas.asAtlasRedActive ? 'pink' : 'cyan'}>
         <div className="mb-2 flex items-center justify-between gap-2">
@@ -397,7 +401,11 @@ export const TunnelTab: React.FC<TunnelTabProps> = ({
           </span>
         </div>
 
-        {/* 7-Band POT-FFT Bars */}
+        {/* Simulated EEG-Derived 7-Band POT-FFT Bars */}
+        <div className="mb-1 flex items-center justify-between text-[9px] text-[#94A3B8]">
+          <span>Atlas 7-Band POT-FFT</span>
+          <span className="font-mono-tech text-slate-400">SIMULATED (EEG-derived)</span>
+        </div>
         <div className="mb-2.5 grid grid-cols-7 gap-1 rounded-lg border border-[#1E293B] bg-[#05070B]/70 p-2">
           {atlas.fftBands.map((b, i) => {
             const colors = ['#FF0055', '#FF6B00', '#FFAA00', '#00FF9D', '#00F3FF', '#60A5FA', '#B829FF'];

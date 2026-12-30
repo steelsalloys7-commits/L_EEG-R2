@@ -11,21 +11,20 @@ This repository maintains **two clearly separated tracks** side by side:
 ## Web Reference Track Features
 
 - **WebGL Raymarch Viewport & Lattice II**: Four compiled GLSL shaders (`Hex Reflex Core`, `Mandelbulb 3D`, `Voronoi Lattice`, `Crystal Neural`) plus the interactive **Sub-Threshold Lattice II** loading, processing, and ambient overlay.
-- **8 HUD Subsystems**: `Tunnel`, `EEG / RGB`, `Unicritic`, `Codex`, `SPECT`, `Control`, `OFSM` (exact Three-OFSM model + client BFS verifier), and `Ops` (3-Step Auto-Updater simulator + **Android Compatibility Matrix**).
+- **9 HUD Subsystems**: `Tunnel`, `EEG / RGB`, `Unicritic`, `Codex`, `SPECT`, `Control`, `OFSM` (exact Three-OFSM model + client BFS verifier), `Ops` (3-Step Auto-Updater simulator + **Android Compatibility Matrix**), and `Assist` (cross-compatible local Assistant pipeline with auto-detected device profile, manual per-device overrides, `SpeechSynthesis` TTS, STT with text fallback, Local Menu AI, and User Approval Gate).
 - **Preset & Export Hub**: Built-in and custom `localStorage` presets with `.json`, `.csv`, and `.md` exports (including the native Android API 29–36 reconciliation summary).
+- **Live Web Audio Telemetry** (`Tunnel` tab): Offline browser `AnalyserNode` (2048-pt FFT) supporting a built-in **Test Synth** (silent monitor toggle), **Microphone Input**, and **Local Audio File** playback with real-time oscilloscope waveform, log-frequency spectrum, 7-band peak-hold meters, RMS/Peak dBFS, dominant frequency, spectral centroid, zero-crossing rate, and `.csv`/`.json` snapshot export.
 
-## Native Android Foundation (`:app`, P0–P1)
+## Native Android Foundation (`:app`, P0–P1 + Assistant Contracts)
 
 - **SDK Targets**: `minSdk = 29` (Android 10), `compileSdk = 36`, `targetSdk = 36` (Android 16).
 - **Product Flavors**: `offline` (default, air-gapped loopback only), `lan`, and `online` (allowlisted HTTPS host only).
-- **Implemented in P0–P1** (pending GitHub Actions / local Android SDK execution):
+- **Implemented** (pending GitHub Actions / local Android SDK execution):
   - Gradle root configuration, version catalog (`gradle/libs.versions.toml`), `gradlew`, and `:app` build script.
-  - `MainActivity` honest foundation status screen + API 29–36 BLE permission manifest.
-  - Kotlin ports + JUnit tests: `TripartiteAuthorityGate`, `ShieldLowstackPolicy`, `NetworkPolicy`, `PressureBandChecks`, and `OdmLoopbackClient` (fail-closed `127.0.0.1` / `localhost` health client).
+  - `MainActivity` handling `ACTION_ASSIST` + live device capability readout (`RoleManager.ROLE_ASSISTANT`, `SpeechRecognizer` availability, API level) + API 29–36 BLE permission manifest.
+  - Kotlin ports + JUnit tests: `TripartiteAuthorityGate`, `ShieldLowstackPolicy`, `NetworkPolicy`, `PressureBandChecks`, `OdmLoopbackClient` (fail-closed `127.0.0.1` / `localhost` health client), and `AssistantPipeline` (`DeviceCapabilityProfile`, `DeviceAdjustmentOverrides`, `CapabilityRegistry`, `LocalIntentRouter`, `UserApprovalGate`, `AllowlistedDeviceActionExecutor`, and `AssistantSession`).
 - **Deferred (not yet implemented)**:
-  - **P2**: Compose Assistant UI and `RoleManager.ROLE_ASSISTANT` / assist activity.
-  - **P3**: `VoiceInteractionService`, offline speech recognition, and TTS.
-  - **P4**: User-approved Android device action adapters, Room + Keystore encrypted vault, and physical BLE/IMU sensor drivers.
+  - Full Compose `VoiceInteractionService` overlay UI, offline embedded ASR model weights, Room + Keystore encrypted vault, and physical BLE/IMU sensor drivers.
 
 ## Verification Commands
 

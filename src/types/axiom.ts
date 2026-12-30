@@ -1,4 +1,4 @@
-export type HudTab = 'TUNNEL' | 'BIOMETRICS' | 'UNICRITIC' | 'CODEX' | 'SPECT' | 'CONTROL' | 'OFSM' | 'OPS';
+export type HudTab = 'TUNNEL' | 'BIOMETRICS' | 'UNICRITIC' | 'CODEX' | 'SPECT' | 'CONTROL' | 'OFSM' | 'OPS' | 'ASSISTANT';
 
 export const HUD_TABS: { id: HudTab; label: string; tag: string }[] = [
   { id: 'TUNNEL', label: 'Tunnel', tag: 'GLSL' },
@@ -9,6 +9,7 @@ export const HUD_TABS: { id: HudTab; label: string; tag: string }[] = [
   { id: 'CONTROL', label: 'Control', tag: 'V8' },
   { id: 'OFSM', label: 'OFSM', tag: 'BFS' },
   { id: 'OPS', label: 'Ops', tag: 'UPD' },
+  { id: 'ASSISTANT', label: 'Assist', tag: 'LOC' },
 ];
 
 export type ShaderPresetKey = 'hex_reflex' | 'fractal' | 'voronoi' | 'crystal_neural';

@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import {
   Activity,
+  Bot,
   Code2,
   Cpu,
   Database,
@@ -18,6 +19,7 @@ import {
   Sparkles,
   Workflow,
 } from 'lucide-react';
+import { AssistantTab } from './components/AssistantTab';
 import {
   BenchmarkReportModal,
   EmbeddedProfilerModal,
@@ -61,6 +63,7 @@ const TAB_ICONS: Record<HudTab, React.FC<{ className?: string }>> = {
   CONTROL: Sliders,
   OFSM: Workflow,
   OPS: GitBranch,
+  ASSISTANT: Bot,
 };
 
 export function App() {
@@ -482,6 +485,29 @@ export function App() {
                   onToast={engine.showToast}
                   presetEpoch={presetEpoch}
                   onProcessingChange={setProcessingStatus}
+                />
+              )}
+
+              {state.activeTab === 'ASSISTANT' && (
+                <AssistantTab
+                  onToast={engine.showToast}
+                  callbacks={{
+                    onNavigateTab: (tab) => engine.updateField('activeTab', tab),
+                    onSelectShader: (shader) => engine.selectShaderPreset(shader),
+                    onSetRgbMode: (mode) => engine.updateField('rgbMode', mode),
+                    onOpenExport: () => setPresetModalSection('EXPORT'),
+                    onOpenLattice: () => setAmbientLatticeOpen(true),
+                    onTriggerHeal: () => engine.triggerRepackageHeal(),
+                    onRunProtocolO: () => engine.updateField('showProtocolOModal', true),
+                    getWorkspaceSummary: () => ({
+                      activeTab: state.activeTab,
+                      activeShader: state.activeShader,
+                      rgbMode: state.rgbMode,
+                      dominantFrequencyHz: state.dominantFrequencyHz,
+                      unicriticScore: state.unicriticEvaluation.consensusScore,
+                      perturbationPct: Math.round(state.perturbation * 100),
+                    }),
+                  }}
                 />
               )}
             </div>

@@ -185,7 +185,7 @@ export const ProtocolOModal: React.FC<{
       visualAudit: `Shader=${s.activeShader} · Entropy=${s.perturbation.toFixed(2)} · GLSL Gate=${s.glslGateTrue} · Unicritic=${s.unicriticEvaluation.consensusScore}%`,
       bodyScanner: `6-Path Bus Health=${s.spectSensorHealthPct}% · Packets=${s.spectSensorPackets} · Sim Stability=${s.hardwareTelemetry.somaticStabilityPct}%`,
       networkProbe: `Shield-Lowstack check:pass:true_only=${s.localInterconnectState.checkPassTrueOnly} · External egress blocked (offline mode)`,
-      voiceBriefing: `Peak band=${s.atlasOdmState.fftBands.reduce((best, b) => (b.value > best.value ? b : best), { label: 'MID', value: 0 }).label} · Audio hardware synthesis stubbed in browser`,
+      voiceBriefing: `Peak sim band=${s.atlasOdmState.fftBands.reduce((best, b) => (b.value > best.value ? b : best), { label: 'MID', value: 0 }).label} · Live Web Audio telemetry active in Tunnel tab (native VoiceInteractionService deferred)`,
     };
     setResults((prev) => ({ ...prev, [fnId]: outputMap[fnId] ?? 'OK' }));
   };

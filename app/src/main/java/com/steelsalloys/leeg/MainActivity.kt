@@ -1,26 +1,66 @@
 package com.steelsalloys.leeg
 
 import android.app.Activity
+import android.app.role.RoleManager
+import android.content.Intent
 import android.graphics.Color
 import android.graphics.Typeface
 import android.os.Build
 import android.os.Bundle
+import android.speech.SpeechRecognizer
 import android.util.TypedValue
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import com.steelsalloys.leeg.assistant.AssistantSession
+import com.steelsalloys.leeg.assistant.CapabilityAvailability
+import com.steelsalloys.leeg.assistant.CapabilityRegistry
+import com.steelsalloys.leeg.assistant.DeviceAdjustmentOverrides
+import com.steelsalloys.leeg.assistant.DeviceCapabilityProfile
+import com.steelsalloys.leeg.assistant.IntentSource
 import com.steelsalloys.leeg.service.NetworkPolicy
 import com.steelsalloys.leeg.service.OdmLoopbackClient
 import com.steelsalloys.leeg.service.TripartiteAuthorityGate
 import com.steelsalloys.leeg.service.TripartiteGateInput
 
 /**
- * Minimal P0-P1 launcher activity reporting real foundation readiness without claiming
- * deferred P2-P4 Compose Assistant, ROLE_ASSISTANT, VoiceInteractionService, or hardware features.
+ * Foundation launcher activity reporting live P0-P1 security state plus the cross-compatible
+ * ACTION_ASSIST device profile, CapabilityRegistry resolution, and ApprovalGate readiness.
  */
 class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+
+        val invokedViaAssist = intent?.action == Intent.ACTION_ASSIST
+        val roleEligible = try {
+            val roleManager = getSystemService(RoleManager::class.java)
+            roleManager?.isRoleAvailable(RoleManager.ROLE_ASSISTANT) == true
+        } catch (_: Throwable) {
+            false
+        }
+        val sttAvailable = try {
+            SpeechRecognizer.isRecognitionAvailable(this)
+        } catch (_: Throwable) {
+            false
+        }
+
+        val deviceProfile = DeviceCapabilityProfile(
+            deviceSignature = "${Build.MANUFACTURER}-${Build.MODEL}-api${Build.VERSION.SDK_INT}",
+            platformLabel = "Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})",
+            sdkApiLevel = Build.VERSION.SDK_INT,
+            speechSttAvailable = sttAvailable,
+            ttsAvailable = true,
+            roleAssistantEligible = roleEligible,
+            offlineOnly = !BuildConfig.ALLOW_ONLINE_EGRESS,
+        )
+        val overrides = DeviceAdjustmentOverrides(
+            deviceLabel = "${Build.MODEL} Local",
+            forceTextOnly = !sttAvailable,
+            ttsEnabled = true,
+        )
+        val registry = CapabilityRegistry.resolve(deviceProfile, overrides)
+        val readyCount = registry.count { it.availability == CapabilityAvailability.READY }
+        val assistantProbe = AssistantSession(deviceProfile, overrides).submit("device profile", IntentSource.MENU_AI)
 
         val gateSample = TripartiteAuthorityGate.evaluate(
             TripartiteGateInput(
@@ -41,21 +81,23 @@ class MainActivity : Activity() {
         }
 
         root.addView(makeText("L_EEG-R2 Native Foundation", 20f, "#67E8F9", Typeface.DEFAULT_BOLD))
-        root.addView(makeText("P0–P1 Security & Loopback Module · API 29–36", 12f, "#94A3B8", Typeface.MONOSPACE, topMargin = 6))
+        root.addView(makeText("Cross-Compatible Assistant & Security Module · API 29–36", 12f, "#94A3B8", Typeface.MONOSPACE, topMargin = 6))
 
         val details = buildString {
             appendLine("Package: $packageName")
             appendLine("Version: ${BuildConfig.VERSION_NAME} (SDK ${Build.VERSION.SDK_INT})")
             appendLine("Flavor Profile: ${BuildConfig.NET_PROFILE}")
-            appendLine("Online Egress: ${BuildConfig.ALLOW_ONLINE_EGRESS}")
+            appendLine("Invocation: ${if (invokedViaAssist) "ACTION_ASSIST" else "LAUNCHER"}")
+            appendLine("ROLE_ASSISTANT Eligible: $roleEligible")
+            appendLine("Speech STT Available: $sttAvailable (text fallback ready)")
+            appendLine("Capability Registry: $readyCount/${registry.size} READY")
+            appendLine("Assistant Probe: ${assistantProbe.replyText}")
             appendLine("Loopback Guard: ${if (loopbackAllowed) "PASS" else "FAIL"} ($healthEndpoint)")
             appendLine("Consent Gate Probe: ${gateSample.action} — ${gateSample.reason}")
             appendLine()
-            appendLine("Deferred layers (not implemented in P0–P1):")
-            appendLine("• P2 Compose Assistant UI & ROLE_ASSISTANT")
-            appendLine("• P3 VoiceInteractionService & offline speech/TTS")
-            appendLine("• P4 User-approved Android device action adapters")
-            appendLine("• Room/Keystore encrypted vault & physical BLE/IMU stream")
+            appendLine("Still deferred beyond this foundation:")
+            appendLine("• Full Compose VoiceInteractionService overlay UI")
+            appendLine("• Room/Keystore encrypted vault & physical BLE/IMU drivers")
         }
 
         root.addView(makeText(details.trimEnd(), 12f, "#E2E8F0", Typeface.MONOSPACE, topMargin = 20))
