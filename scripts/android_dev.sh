@@ -120,7 +120,12 @@ cmd_install() {
     echo "ERROR: No .apk files found in $OFFLINE_DEBUG_DIR. Run 'scripts/android_dev.sh build' first." >&2
     exit 1
   fi
-  adb install -r "${apks[0]}"
+  if ! adb install -r -t "${apks[0]}"; then
+    echo "[android_dev] Transient adb install failure — retrying once in 3s..."
+    sleep 3
+    adb wait-for-device
+    adb install -r -t "${apks[0]}"
+  fi
   adb shell am start -n "$APP_PKG/.MainActivity"
   echo "[android_dev] Installed and launched $APP_PKG/.MainActivity"
 }

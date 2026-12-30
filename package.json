@@ -13,7 +13,9 @@
     "preview": "vite preview --host 0.0.0.0 --port 3000",
     "lint:client": "tsc --noEmit",
     "lint:server": "tsc -p tsconfig.server.json --noEmit",
-    "lint": "tsc --noEmit && tsc -p tsconfig.server.json --noEmit"
+    "lint": "tsc --noEmit && tsc -p tsconfig.server.json --noEmit",
+    "check:server": "node scripts/ci_server_smoke.mjs",
+    "verify": "npm run lint && npm run build && npm run check:server"
   },
   "dependencies": {
     "@types/express": "^5.0.6",

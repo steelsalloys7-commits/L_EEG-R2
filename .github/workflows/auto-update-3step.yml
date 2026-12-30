@@ -35,11 +35,9 @@ concurrency:
 
 jobs:
   auto-update-3step:
-    name: 3-Step Safe Dry-Run Pipeline
+    name: 3-Step Safe Dry-Run Pipeline (Node 22)
     runs-on: ubuntu-latest
-    timeout-minutes: 20
-    permissions:
-      contents: read
+    timeout-minutes: 15
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -50,17 +48,16 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: "22"
+          cache: "npm"
+          cache-dependency-path: package-lock.json
 
-      - name: Install web dependencies
+      - name: Install web dependencies (deterministic)
+        run: npm ci --no-audit --no-fund
+
+      - name: Validate auto-update script syntax
         run: |
-          if [ -f package-lock.json ]; then
-            npm ci --no-audit --no-fund
-          else
-            npm install --no-audit --no-fund
-          fi
-
-      - name: Ensure executable auto-update script
-        run: chmod +x scripts/auto_update_3step.sh
+          chmod +x scripts/auto_update_3step.sh
+          bash -n scripts/auto_update_3step.sh
 
       - name: "Step [1/3]: Snapshot Verification & Rules Gate"
         run: |
@@ -92,7 +89,7 @@ jobs:
           fi
           bash scripts/auto_update_3step.sh "${STEP2_ARGS[@]}"
 
-      - name: "Step [3/3]: Checksum Verify & Safe Dry-Run Status Report"
+      - name: "Step [3/3]: Manifest, Checksum & Server Smoke Verification"
         run: |
           STEP3_ARGS=(
             --step 3
@@ -109,18 +106,32 @@ jobs:
           fi
           if [[ "${{ inputs.push_release_tag }}" == "true" ]]; then
             echo "::warning::push_release_tag is reserved in this read-only dry-run workflow; running safe dry-run without pushing."
-            STEP3_ARGS+=(--no-push)
-          else
-            STEP3_ARGS+=(--no-push)
           fi
+          STEP3_ARGS+=(--no-push)
           bash scripts/auto_update_3step.sh "${STEP3_ARGS[@]}"
           bash scripts/auto_update_3step.sh --stop-server
+
+      - name: Write dry-run summary
+        if: always()
+        run: |
+          {
+            echo "### 3-Step Auto-Updater Dry-Run Summary"
+            echo "- Node version: \`$(node -v)\`"
+            if [[ -f build/auto-update-status.json ]]; then
+              echo '```json'
+              cat build/auto-update-status.json
+              echo '```'
+            else
+              echo "- Status file was not generated."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload 3-Step Dry-Run Bundle & Status Report
         uses: actions/upload-artifact@v4
         with:
           name: l-eeg-r2-3step-auto-update-dry-run
           if-no-files-found: error
+          retention-days: 14
           path: |
             dist/index.html
             dist/assets/**

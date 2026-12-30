@@ -3,22 +3,40 @@ name: Deploy Vite Web App to Pages
 on:
   push:
     branches: ["main"]
+    paths-ignore:
+      - "app/**"
+      - "gradle/**"
+      - "*.kts"
+      - "gradle.properties"
+      - "gradlew"
+      - "docs/**"
+      - ".github/workflows/android.yml"
+      - ".github/workflows/jekyll-gh-pages.yml"
+      - ".github/workflows/readme-watch.yml"
+  pull_request:
+    branches: ["main"]
+    paths-ignore:
+      - "app/**"
+      - "gradle/**"
+      - "*.kts"
+      - "gradle.properties"
+      - "gradlew"
+      - "docs/**"
+      - ".github/workflows/android.yml"
+      - ".github/workflows/jekyll-gh-pages.yml"
+      - ".github/workflows/readme-watch.yml"
   workflow_dispatch:
 
 permissions:
   contents: read
-  pages: write
-  id-token: write
 
 concurrency:
-  group: "pages"
-  cancel-in-progress: false
+  group: web-pages-${{ github.event_name == 'pull_request' && github.head_ref || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  build_and_deploy:
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
+  verify_web:
+    name: Verify Web, Server & Bundle (Node 22)
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -29,30 +47,70 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: "22"
+          cache: "npm"
+          cache-dependency-path: package-lock.json
 
-      - name: Install dependencies
-        run: |
-          if [ -f package-lock.json ]; then
-            npm ci --no-audit --no-fund
-          else
-            npm install --no-audit --no-fund
-          fi
+      - name: Install dependencies (deterministic)
+        run: npm ci --no-audit --no-fund
 
       - name: Type-check client and server
         run: npm run lint
 
-      - name: Build Vite bundle
+      - name: Build Vite bundle (subpath-safe)
         env:
           VITE_BASE_PATH: "./"
         run: npm run build
 
-      - name: Verify built dist output
-        run: test -f dist/index.html
+      - name: Verify dist output and relative asset URLs
+        run: |
+          test -f dist/index.html
+          if grep -qE '(src|href)="/assets/' dist/index.html; then
+            echo "ERROR: Found root-absolute /assets/ path in dist/index.html (breaks GitHub Pages subpaths)." >&2
+            exit 1
+          fi
+          echo "### Web Build Verification" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Node version: \`$(node -v)\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Bundle files: \`$(find dist -type f | wc -l)\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Relative asset paths: \`PASS\`" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Smoke-test Node 22 Express server
+        run: npm run check:server
+
+      - name: Upload verified dist artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: web-dist
+          path: dist
+          if-no-files-found: error
+          retention-days: 7
+
+  deploy_pages:
+    name: Deploy to GitHub Pages
+    needs: verify_web
+    if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    concurrency:
+      group: "pages"
+      cancel-in-progress: false
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Download verified dist artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: web-dist
+          path: dist
 
       - name: Setup Pages
         uses: actions/configure-pages@v5
 
-      - name: Upload built dist artifact
+      - name: Upload built dist artifact for Pages
         uses: actions/upload-pages-artifact@v3
         with:
           path: "./dist"

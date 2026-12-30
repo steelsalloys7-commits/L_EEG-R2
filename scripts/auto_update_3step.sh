@@ -228,9 +228,26 @@ step_3() {
     sha256sum -c SHA256SUMS.release
   )
 
-  local note="SHA256SUMS.release verified"
+  # Verify manifest schema and exact entry count match SHA256SUMS.release
+  node -e '
+    const fs = require("fs");
+    const manifest = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+    const lines = fs.readFileSync(process.argv[2], "utf8").trim().split(/\r?\n/).filter(Boolean);
+    if (!Array.isArray(manifest.files) || manifest.fileCount !== lines.length || manifest.files.length !== lines.length) {
+      console.error("ERROR: Manifest fileCount mismatch", { fileCount: manifest.fileCount, files: manifest.files?.length, sums: lines.length });
+      process.exit(1);
+    }
+    console.log("[auto_update_3step] Manifest OK: " + manifest.fileCount + " files, " + manifest.totalBytes + " bytes");
+  ' "$MANIFEST_FILE" "$SHA_FILE"
+
+  local note="SHA256SUMS.release & release-manifest.json verified"
   if [[ "$RESTART_SERVER" == "true" ]]; then
-    note="${note}; server restart skipped in safe dry-run (runtime=$RUNTIME)"
+    if [[ -f "$ROOT_DIR/scripts/ci_server_smoke.mjs" ]]; then
+      (cd "$ROOT_DIR" && node scripts/ci_server_smoke.mjs)
+      note="${note}; server.ts runtime smoke check passed (runtime=$RUNTIME)"
+    else
+      note="${note}; server restart skipped in safe dry-run (runtime=$RUNTIME)"
+    fi
   fi
   if [[ "$PUSH_MODE" == "no-push" ]]; then
     note="${note}; git push/tag skipped (--no-push)"
