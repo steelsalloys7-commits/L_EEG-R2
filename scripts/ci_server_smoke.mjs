@@ -38,7 +38,7 @@ async function main() {
   let stderr = '';
   let stdout = '';
 
-  const child = spawn(process.execPath, ['server.ts'], {
+  const child = spawn(process.execPath, ['--import', 'tsx', 'server.ts'], {
     cwd: rootDir,
     env: {
       ...process.env,

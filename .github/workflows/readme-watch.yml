@@ -62,22 +62,38 @@ jobs:
         run: |
           shopt -s nullglob
           scripts=(scripts/*.sh)
+
           if [ "${#scripts[@]}" -eq 0 ]; then
             echo "ERROR: No scripts found under scripts/." >&2
             exit 1
           fi
-          bash -n "${scripts[@]}"
+
+          for script in "${scripts[@]}"; do
+            bash -n "$script"
+          done
+
           echo "Shell syntax OK for ${#scripts[@]} scripts"
 
-      - name: Validate workflow and Jekyll YAML syntax
+      - name: Lint GitHub Actions workflows with pinned actionlint
+        run: |
+          ACTIONLINT_VERSION="1.7.12"
+          ACTIONLINT_SHA256="8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8"
+          TAR_FILE="$RUNNER_TEMP/actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
+          BIN_DIR="$RUNNER_TEMP/actionlint-bin"
+          mkdir -p "$BIN_DIR"
+          curl -sSLf -o "$TAR_FILE" \
+            "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
+          echo "${ACTIONLINT_SHA256}  ${TAR_FILE}" | sha256sum -c -
+          tar -xzf "$TAR_FILE" -C "$BIN_DIR" actionlint
+          "$BIN_DIR/actionlint" -color .github/workflows/*.yml
+
+      - name: Validate Jekyll YAML syntax
         run: |
           ruby -ryaml -e '
-            files = Dir.glob(".github/workflows/*.{yml,yaml}").sort
-            files << "_config.yml" if File.exist?("_config.yml")
-            files.each do |f|
-              data = YAML.load_file(f)
-              raise "#{f} parsed as empty/invalid YAML" unless data.is_a?(Hash)
-              puts "YAML OK: #{f}"
+            if File.exist?("_config.yml")
+              data = YAML.load_file("_config.yml")
+              raise "_config.yml parsed as empty/invalid YAML" unless data.is_a?(Hash)
+              puts "YAML OK: _config.yml"
             end
           '
 

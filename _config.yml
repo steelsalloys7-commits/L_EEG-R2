@@ -2,6 +2,11 @@ title: L_EEG-R2 / SY4-EEG BlockMind
 description: Dual-track web reference cockpit and native Android (:app) documentation
 markdown: kramdown
 highlighter: rouge
+plugins:
+  - jekyll-readme-index
+readme_index:
+  enabled: true
+  remove_originals: false
 exclude:
   - app/
   - build/

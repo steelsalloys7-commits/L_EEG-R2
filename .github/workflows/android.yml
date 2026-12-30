@@ -58,7 +58,7 @@ env:
 
 jobs:
   checks:
-    name: Checks — Syntax, Unit Tests & Lint (${{ env.TARGET_FLAVOR }})
+    name: Checks — Syntax, Unit Tests & Lint
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -67,7 +67,9 @@ jobs:
       - name: Validate Android CI shell scripts
         run: |
           chmod +x gradlew scripts/android_dev.sh scripts/ble_permission_check.sh
-          bash -n scripts/android_dev.sh scripts/ble_permission_check.sh
+          for script in scripts/android_dev.sh scripts/ble_permission_check.sh; do
+            bash -n "$script"
+          done
 
       - uses: actions/setup-java@v4
         with:
@@ -102,7 +104,7 @@ jobs:
             app/build/reports/lint-results-*.xml
 
   build_debug:
-    name: Build Debug APKs & SHA-256 (${{ env.TARGET_FLAVOR }})
+    name: Build Debug APKs & SHA-256
     needs: checks
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -164,7 +166,7 @@ jobs:
             app/build/outputs/apk/offline/debug/SHA256SUMS
 
   build_release:
-    name: Build Release APKs & SHA-256 (${{ env.TARGET_FLAVOR }})
+    name: Build Release APKs & SHA-256
     needs: checks
     if: (github.event_name == 'workflow_dispatch' && inputs.build_release == true) || (github.event_name != 'workflow_dispatch' && github.event_name != 'pull_request')
     runs-on: ubuntu-latest

@@ -1,36 +1,25 @@
-name: Deploy Jekyll (Manual Only)
+name: Build Jekyll Docs (Build-Only)
 
-# Disabled on push to prevent competing with static.yml on the "pages" concurrency group.
-# Requires Settings -> Pages -> Source: GitHub Actions.
+# Build-only verification workflow. GitHub Pages deployment is owned solely by static.yml.
 on:
   workflow_dispatch:
 
 permissions:
   contents: read
 
-concurrency:
-  group: "pages"
-  cancel-in-progress: false
-
 jobs:
   build:
     name: Build Docs Site with Jekyll
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    permissions:
-      contents: read
-      pages: write
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Verify Jekyll config and root index
+      - name: Verify Jekyll config and README source
         run: |
           test -f _config.yml
           test -f README.md
-
-      - name: Setup Pages
-        uses: actions/configure-pages@v5
 
       - name: Build with Jekyll
         uses: actions/jekyll-build-pages@v1
@@ -41,27 +30,19 @@ jobs:
       - name: Verify built Jekyll output
         run: |
           test -d _site
-          test -f _site/index.html
-          echo "### Jekyll Manual Build Summary" >> "$GITHUB_STEP_SUMMARY"
+          if [ ! -f _site/index.html ]; then
+            echo "ERROR: Jekyll did not generate _site/index.html" >&2
+            find _site -maxdepth 3 -type f | sort >&2
+            exit 1
+          fi
+          echo "### Jekyll Build-Only Verification" >> "$GITHUB_STEP_SUMMARY"
           echo "- Output directory: \`_site\` ($(find _site -type f | wc -l) files)" >> "$GITHUB_STEP_SUMMARY"
-          echo "- Source exclusions applied from \`_config.yml\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Homepage \`_site/index.html\`: \`PASS\`" >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Upload artifact
-        uses: actions/upload-pages-artifact@v3
-
-  deploy:
-    name: Deploy Jekyll Site to Pages
-    needs: build
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    permissions:
-      contents: read
-      pages: write
-      id-token: write
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
-    steps:
-      - name: Deploy to GitHub Pages
-        id: deployment
-        uses: actions/deploy-pages@v4
+      - name: Upload built Jekyll docs artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: jekyll-docs-site
+          path: ./_site
+          if-no-files-found: error
+          retention-days: 7
