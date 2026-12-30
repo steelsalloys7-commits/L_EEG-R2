@@ -59,6 +59,7 @@ jobs:
       - name: Build Vite bundle (subpath-safe)
         env:
           VITE_BASE_PATH: "./"
+          VITE_PROBE_BASE_URL: ${{ vars.VITE_PROBE_BASE_URL }}
         run: npm run build
 
       - name: Verify dist output and relative asset URLs
