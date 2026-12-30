@@ -1,3 +1,7 @@
+> [!IMPORTANT]
+> ## 🚀 Live app: [steelsalloys7-commits.github.io/L_EEG-R2](https://steelsalloys7-commits.github.io/L_EEG-R2/)
+> The hosted build is a static web preview. The Wave-Round Probe shows OFFLINE unless a backend is reachable and `VITE_PROBE_BASE_URL` is configured for the Pages build (see the Pages workflow and `PROBE_CORS_ORIGINS` in `server.ts`).
+
 # L_EEG-R2 / SY4-EEG BlockMind (Dual-Track Repository)
 
 This repository maintains **two clearly separated tracks** side by side:
