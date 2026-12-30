@@ -1,7 +1,8 @@
-export type HudTab = 'TUNNEL' | 'BIOMETRICS' | 'UNICRITIC' | 'CODEX' | 'SPECT' | 'CONTROL' | 'OFSM' | 'OPS' | 'ASSISTANT';
+export type HudTab = 'TUNNEL' | 'AUDIO' | 'BIOMETRICS' | 'UNICRITIC' | 'CODEX' | 'SPECT' | 'CONTROL' | 'OFSM' | 'OPS' | 'ASSISTANT';
 
 export const HUD_TABS: { id: HudTab; label: string; tag: string }[] = [
   { id: 'TUNNEL', label: 'Tunnel', tag: 'GLSL' },
+  { id: 'AUDIO', label: 'Audio', tag: 'FFT' },
   { id: 'BIOMETRICS', label: 'EEG / RGB', tag: 'SY4' },
   { id: 'UNICRITIC', label: 'Unicritic', tag: 'CRIT' },
   { id: 'CODEX', label: 'Codex', tag: 'RUST' },

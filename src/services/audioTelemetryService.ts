@@ -1,15 +1,23 @@
 /**
- * Live Web Audio API telemetry engine (100% offline, zero external deps).
+ * Live Web Audio API telemetry engine (100% offline-capable audio graph, zero external APIs).
  *
  * Supports three real signal sources:
- * - SYNTH: built-in OscillatorNode (+ subtle harmonic overtone) routed through AnalyserNode
- *          before the monitor GainNode so telemetry works immediately even when muted.
- * - MIC:   navigator.mediaDevices.getUserMedia audio input stream with honest error reporting.
+ * - SYNTH: backend-governed stereo binaural & isochronic EEG Wave-Round listening engine
+ *          (L/R binaural pair + warm sub-octave bed + drifting harmonic fifth shimmer + beat LFO
+ *          + warmth low-pass filter + equal-loudness compensation + peak limiter).
+ *          Frequency, waveform, harmonic mix, beat modulation, filter cutoff, and binaural split
+ *          are locked strictly to the Express backend async Wave-Round Probe target; user may
+ *          only apply bounded micro-trim ([-8, +8] Hz) and monitor mute/gain.
+ * - MIC:   navigator.mediaDevices.getUserMedia audio input stream (always auto-muted).
  * - FILE:  local audio file playback via HTMLAudioElement + MediaElementAudioSourceNode.
  */
 
+import {
+  clampTrimOffsetHz,
+  type WaveProbeSynthTarget,
+} from '../../shared/waveProbeContract';
+
 export type AudioSourceMode = 'OFF' | 'SYNTH' | 'MIC' | 'FILE';
-export type SynthWaveform = 'sine' | 'triangle' | 'sawtooth' | 'square';
 
 export interface AudioBandMetric {
   label: string;
@@ -51,12 +59,11 @@ export interface AudioTelemetrySnapshot {
   bands: { label: string; hzRange: string; value: number; db: number }[];
 }
 
-export interface AudioSynthOptions {
-  frequencyHz: number;
-  waveform: SynthWaveform;
-  harmonicMix: number; // 0..1 secondary octave harmonic level
+export interface AudioSynthLockOptions {
+  target: WaveProbeSynthTarget;
+  trimOffsetHz: number; // strictly clamped to [-8, +8] Hz
   monitorEnabled: boolean;
-  monitorGain: number; // 0..0.4
+  monitorGain: number; // 0..0.45
 }
 
 export const DEFAULT_AUDIO_BANDS: ReadonlyArray<{
@@ -119,10 +126,14 @@ export function isMicCaptureSupported(): boolean {
 }
 
 export interface AudioTelemetryEngine {
-  startSynth: (opts: AudioSynthOptions) => Promise<void>;
-  updateSynth: (opts: AudioSynthOptions) => void;
+  startSynth: (opts: AudioSynthLockOptions) => Promise<void>;
+  applyProbeTarget: (opts: AudioSynthLockOptions) => void;
   startMic: () => Promise<void>;
-  startFile: (file: File, monitorEnabled: boolean, monitorGain: number) => Promise<{ name: string; durationSec: number }>;
+  startFile: (
+    file: File,
+    monitorEnabled: boolean,
+    monitorGain: number
+  ) => Promise<{ name: string; durationSec: number }>;
   toggleFilePlayback: () => Promise<boolean>;
   setMonitor: (enabled: boolean, gain: number) => void;
   stop: () => void;
@@ -138,11 +149,34 @@ export function createAudioTelemetryEngine(fftSize = 2048): AudioTelemetryEngine
   let monitorGainNode: GainNode | null = null;
   let sourceNode: AudioNode | null = null;
 
-  // Synth nodes
-  let oscMain: OscillatorNode | null = null;
+  // Backend-governed stereo binaural & isochronic wave-round listening graph
+  let oscLeft: OscillatorNode | null = null;
+  let oscRight: OscillatorNode | null = null;
+  let oscSub: OscillatorNode | null = null;
   let oscHarmonic: OscillatorNode | null = null;
+  let oscBeat: OscillatorNode | null = null;
+  let oscPan: OscillatorNode | null = null;
+
+  let leftGain: GainNode | null = null;
+  let rightGain: GainNode | null = null;
+  let leftPanner: StereoPannerNode | null = null;
+  let rightPanner: StereoPannerNode | null = null;
+  let subGain: GainNode | null = null;
   let harmonicGain: GainNode | null = null;
-  let synthBus: GainNode | null = null;
+  let shimmerPanner: StereoPannerNode | null = null;
+  let panDepthGain: GainNode | null = null;
+  let pulseGain: GainNode | null = null;
+  let beatDepthGain: GainNode | null = null;
+  let warmthFilter: BiquadFilterNode | null = null;
+  let perceptualGain: GainNode | null = null;
+  let limiter: DynamicsCompressorNode | null = null;
+
+  // Shared master output anti-clip chain (protects SYNTH and FILE from volume crackles)
+  let safetyPadGain: GainNode | null = null;
+  let masterLimiter: DynamicsCompressorNode | null = null;
+  let softClipper: WaveShaperNode | null = null;
+  let preFilterPad: GainNode | null = null;
+  let synthFadeGain: GainNode | null = null;
 
   // Mic resources
   let micStream: MediaStream | null = null;
@@ -158,22 +192,65 @@ export function createAudioTelemetryEngine(fftSize = 2048): AudioTelemetryEngine
   let freqByteBuf: Uint8Array<ArrayBuffer> = new Uint8Array(new ArrayBuffer((fftSize / 2) * 1));
   const peakHolds = DEFAULT_AUDIO_BANDS.map(() => 0);
 
+  const createSoftClipCurve = (samples = 2048): Float32Array<ArrayBuffer> => {
+    const curve = new Float32Array(new ArrayBuffer(samples * 4));
+    const knee = 0.65;
+    const ceiling = 0.94;
+    const span = ceiling - knee;
+    for (let i = 0; i < samples; i += 1) {
+      const x = (i * 2) / (samples - 1) - 1;
+      const abs = Math.abs(x);
+      if (abs <= knee) {
+        curve[i] = x;
+      } else {
+        const excess = (abs - knee) / Math.max(1e-5, span);
+        curve[i] = Math.sign(x) * (knee + span * Math.tanh(excess));
+      }
+    }
+    return curve;
+  };
+
   const ensureContext = async (): Promise<{ ctx: AudioContext; analyser: AnalyserNode; monitor: GainNode }> => {
     const AudioCtx = getAudioContextConstructor();
     if (!AudioCtx) {
       throw new Error('Web Audio API is not supported in this browser.');
     }
     if (!ctx || ctx.state === 'closed') {
-      ctx = new AudioCtx();
+      // Request a larger hardware playback frame buffer to prevent crackles & underruns
+      try {
+        ctx = new AudioCtx({ latencyHint: 'playback' });
+      } catch {
+        ctx = new AudioCtx();
+      }
       analyser = ctx.createAnalyser();
       analyser.fftSize = fftSize;
       analyser.smoothingTimeConstant = 0.78;
       analyser.minDecibels = -96;
       analyser.maxDecibels = -6;
 
+      // Shared headroom pad + soft limiter + soft-clip WaveShaper ahead of destination
+      safetyPadGain = ctx.createGain();
+      safetyPadGain.gain.value = 0.82; // ~-1.7 dB headroom buffer
+
+      masterLimiter = ctx.createDynamicsCompressor();
+      masterLimiter.threshold.value = -14;
+      masterLimiter.knee.value = 24;
+      masterLimiter.ratio.value = 10;
+      masterLimiter.attack.value = 0.003;
+      masterLimiter.release.value = 0.22;
+
+      softClipper = ctx.createWaveShaper();
+      softClipper.curve = createSoftClipCurve(2048);
+      softClipper.oversample = '2x';
+
       monitorGainNode = ctx.createGain();
       monitorGainNode.gain.value = 0;
-      analyser.connect(monitorGainNode);
+
+      // Route analyser through the shared safety limiter & soft-clip guard before speaker output
+      analyser.connect(safetyPadGain);
+      safetyPadGain.connect(masterLimiter);
+      masterLimiter.connect(softClipper);
+      softClipper.connect(monitorGainNode);
       monitorGainNode.connect(ctx.destination);
 
       timeBuf = new Float32Array(new ArrayBuffer(analyser.fftSize * 4));
@@ -186,24 +263,58 @@ export function createAudioTelemetryEngine(fftSize = 2048): AudioTelemetryEngine
   };
 
   const teardownSource = (keepFileElement = false) => {
-    try {
-      oscMain?.stop();
-    } catch {
-      // Ignore already stopped oscillator
+    for (const osc of [oscLeft, oscRight, oscSub, oscHarmonic, oscBeat, oscPan]) {
+      try {
+        osc?.stop();
+      } catch {
+        // Ignore already stopped oscillator
+      }
+      osc?.disconnect();
     }
-    try {
-      oscHarmonic?.stop();
-    } catch {
-      // Ignore already stopped oscillator
+    for (const node of [
+      leftGain,
+      rightGain,
+      leftPanner,
+      rightPanner,
+      subGain,
+      harmonicGain,
+      shimmerPanner,
+      panDepthGain,
+      pulseGain,
+      beatDepthGain,
+      preFilterPad,
+      warmthFilter,
+      perceptualGain,
+      limiter,
+      synthFadeGain,
+    ]) {
+      try {
+        node?.disconnect();
+      } catch {
+        // Ignore disconnect edge cases
+      }
     }
-    oscMain?.disconnect();
-    oscHarmonic?.disconnect();
-    harmonicGain?.disconnect();
-    synthBus?.disconnect();
-    oscMain = null;
+    oscLeft = null;
+    oscRight = null;
+    oscSub = null;
     oscHarmonic = null;
+    oscBeat = null;
+    oscPan = null;
+    leftGain = null;
+    rightGain = null;
+    leftPanner = null;
+    rightPanner = null;
+    subGain = null;
     harmonicGain = null;
-    synthBus = null;
+    shimmerPanner = null;
+    panDepthGain = null;
+    pulseGain = null;
+    beatDepthGain = null;
+    preFilterPad = null;
+    warmthFilter = null;
+    perceptualGain = null;
+    limiter = null;
+    synthFadeGain = null;
 
     if (sourceNode) {
       try {
@@ -248,59 +359,256 @@ export function createAudioTelemetryEngine(fftSize = 2048): AudioTelemetryEngine
   const setMonitor = (enabled: boolean, gain: number) => {
     if (!monitorGainNode || !ctx) return;
     const clamped = enabled ? Math.max(0, Math.min(0.45, gain)) : 0;
-    monitorGainNode.gain.setTargetAtTime(clamped, ctx.currentTime, 0.025);
+    // Smoother 50ms ramp prevents zipper noise and crackles during volume changes
+    monitorGainNode.gain.setTargetAtTime(clamped, ctx.currentTime, 0.05);
   };
 
-  const startSynth = async (opts: AudioSynthOptions) => {
+  const computeListeningGraphParams = (target: WaveProbeSynthTarget, trimOffsetHz: number) => {
+    const safeTrim = clampTrimOffsetHz(trimOffsetHz);
+    const carrierHz = Math.max(60, Math.min(1200, target.carrierHz + safeTrim));
+    const beatHz = Math.max(1.0, Math.min(50.0, target.beatHz));
+    const l = target.listening;
+
+    const leftHz = Math.max(40, Math.min(1600, l.leftHz + safeTrim));
+    const rightHz = Math.max(40, Math.min(1600, l.rightHz + safeTrim));
+    const subHz = Math.max(40, Math.min(600, carrierHz / 2));
+    const shimmerHz = Math.min(12000, carrierHz * 1.5 + beatHz * 0.25);
+
+    const width = Math.max(0, Math.min(1, l.stereoWidth));
+    const panRateHz = Math.max(0.02, Math.min(1.5, l.panRateHz));
+    const panDepth = Math.max(0, Math.min(0.9, width * 0.8));
+
+    // Conservative gain staging keeps summed oscillators + pulse LFO well below unity
+    const subLevel = Math.max(0, Math.min(0.22, l.subAnchorGain * 0.42));
+    const shimmerLevel = Math.max(0, Math.min(0.18, l.shimmerMix * target.harmonicMix * 0.48));
+    const modDepth = Math.max(0.02, Math.min(0.24, l.isochronicPulseDepth * 0.55));
+    const pulseBase = Math.max(0.35, 0.84 - modDepth);
+
+    const cutoffHz = Math.max(180, Math.min(8000, l.filterCutoffHz));
+    // Cap resonant Q to prevent narrow-band gain spikes from clipping the filter
+    const filterQ = Math.max(0.5, Math.min(2.6, l.filterQ));
+    const perceptualLinear = Math.pow(10, Math.max(-18, Math.min(0, l.perceptualTrimDb)) / 20);
+
+    return {
+      leftHz,
+      rightHz,
+      subHz,
+      shimmerHz,
+      beatHz,
+      width,
+      panRateHz,
+      panDepth,
+      subLevel,
+      shimmerLevel,
+      modDepth,
+      pulseBase,
+      cutoffHz,
+      filterQ,
+      perceptualLinear,
+    };
+  };
+
+  const startSynth = async (opts: AudioSynthLockOptions) => {
     teardownSource();
     const { ctx: audioCtx, analyser: node } = await ensureContext();
+    const p = computeListeningGraphParams(opts.target, opts.trimOffsetHz);
 
-    const bus = audioCtx.createGain();
-    bus.gain.value = 0.6;
+    // Stereo binaural carrier pair (headroom-staged so L+R+sub+shimmer stay clean)
+    const leftOsc = audioCtx.createOscillator();
+    leftOsc.type = opts.target.waveform;
+    leftOsc.frequency.value = p.leftHz;
+    const lGain = audioCtx.createGain();
+    lGain.gain.value = 0.24;
+    const lPan = audioCtx.createStereoPanner();
+    lPan.pan.value = -p.width;
 
-    const main = audioCtx.createOscillator();
-    main.type = opts.waveform;
-    main.frequency.value = Math.max(30, Math.min(8000, opts.frequencyHz));
+    const rightOsc = audioCtx.createOscillator();
+    rightOsc.type = opts.target.waveform;
+    rightOsc.frequency.value = p.rightHz;
+    const rGain = audioCtx.createGain();
+    rGain.gain.value = 0.24;
+    const rPan = audioCtx.createStereoPanner();
+    rPan.pan.value = p.width;
 
-    const overtone = audioCtx.createOscillator();
-    overtone.type = 'sine';
-    overtone.frequency.value = Math.min(12000, opts.frequencyHz * 2.5);
+    // Warm sub-octave sine grounding bed
+    const subOsc = audioCtx.createOscillator();
+    subOsc.type = 'sine';
+    subOsc.frequency.value = p.subHz;
+    const sGain = audioCtx.createGain();
+    sGain.gain.value = p.subLevel;
 
+    // Drifting harmonic fifth shimmer oscillator
+    const harmOsc = audioCtx.createOscillator();
+    harmOsc.type = 'sine';
+    harmOsc.frequency.value = p.shimmerHz;
     const hGain = audioCtx.createGain();
-    hGain.gain.value = Math.max(0, Math.min(0.6, opts.harmonicMix * 0.45));
+    hGain.gain.value = p.shimmerLevel;
+    const shPan = audioCtx.createStereoPanner();
+    shPan.pan.value = 0;
 
-    main.connect(bus);
-    overtone.connect(hGain);
-    hGain.connect(bus);
-    bus.connect(node);
+    // Slow stereo drift LFO for harmonic shimmer
+    const panLfo = audioCtx.createOscillator();
+    panLfo.type = 'sine';
+    panLfo.frequency.value = p.panRateHz;
+    const pDepth = audioCtx.createGain();
+    pDepth.gain.value = p.panDepth;
 
-    main.start();
-    overtone.start();
+    // Isochronic pulse modulation bus driven at backend wave-round beatHz
+    const pGain = audioCtx.createGain();
+    pGain.gain.value = p.pulseBase;
+    const beatLfo = audioCtx.createOscillator();
+    beatLfo.type = 'sine';
+    beatLfo.frequency.value = p.beatHz;
+    const lfoDepth = audioCtx.createGain();
+    lfoDepth.gain.value = p.modDepth;
 
-    oscMain = main;
-    oscHarmonic = overtone;
+    // Pre-filter headroom pad prevents resonant filter boost from clipping
+    const filterPad = audioCtx.createGain();
+    filterPad.gain.value = 0.65;
+
+    // Warmth low-pass filter, equal-loudness trim, and soft peak limiter
+    const filter = audioCtx.createBiquadFilter();
+    filter.type = 'lowpass';
+    filter.frequency.value = p.cutoffHz;
+    filter.Q.value = p.filterQ;
+
+    const eqGain = audioCtx.createGain();
+    eqGain.gain.value = p.perceptualLinear;
+
+    const comp = audioCtx.createDynamicsCompressor();
+    comp.threshold.value = -14;
+    comp.knee.value = 22;
+    comp.ratio.value = 8;
+    comp.attack.value = 0.004;
+    comp.release.value = 0.2;
+
+    // Click-free fade-in envelope on synth start
+    const fadeGain = audioCtx.createGain();
+    fadeGain.gain.value = 0;
+
+    // Connect stereo listening graph
+    leftOsc.connect(lGain);
+    lGain.connect(lPan);
+    lPan.connect(pGain);
+
+    rightOsc.connect(rGain);
+    rGain.connect(rPan);
+    rPan.connect(pGain);
+
+    subOsc.connect(sGain);
+    sGain.connect(pGain);
+
+    harmOsc.connect(hGain);
+    hGain.connect(shPan);
+    shPan.connect(pGain);
+
+    panLfo.connect(pDepth);
+    pDepth.connect(shPan.pan);
+
+    beatLfo.connect(lfoDepth);
+    lfoDepth.connect(pGain.gain);
+
+    pGain.connect(filterPad);
+    filterPad.connect(filter);
+    filter.connect(eqGain);
+    eqGain.connect(comp);
+    comp.connect(fadeGain);
+    fadeGain.connect(node);
+
+    leftOsc.start();
+    rightOsc.start();
+    subOsc.start();
+    harmOsc.start();
+    beatLfo.start();
+    panLfo.start();
+
+    fadeGain.gain.setTargetAtTime(1, audioCtx.currentTime, 0.04);
+
+    oscLeft = leftOsc;
+    oscRight = rightOsc;
+    oscSub = subOsc;
+    oscHarmonic = harmOsc;
+    oscBeat = beatLfo;
+    oscPan = panLfo;
+    leftGain = lGain;
+    rightGain = rGain;
+    leftPanner = lPan;
+    rightPanner = rPan;
+    subGain = sGain;
     harmonicGain = hGain;
-    synthBus = bus;
-    sourceNode = bus;
+    shimmerPanner = shPan;
+    panDepthGain = pDepth;
+    pulseGain = pGain;
+    beatDepthGain = lfoDepth;
+    preFilterPad = filterPad;
+    warmthFilter = filter;
+    perceptualGain = eqGain;
+    limiter = comp;
+    synthFadeGain = fadeGain;
+    sourceNode = fadeGain;
     mode = 'SYNTH';
 
     setMonitor(opts.monitorEnabled, opts.monitorGain);
   };
 
-  const updateSynth = (opts: AudioSynthOptions) => {
-    if (mode !== 'SYNTH' || !ctx || !oscMain || !oscHarmonic || !harmonicGain) return;
+  const applyProbeTarget = (opts: AudioSynthLockOptions) => {
+    if (
+      mode !== 'SYNTH' ||
+      !ctx ||
+      !oscLeft ||
+      !oscRight ||
+      !oscSub ||
+      !oscHarmonic ||
+      !oscBeat ||
+      !oscPan ||
+      !leftPanner ||
+      !rightPanner ||
+      !subGain ||
+      !harmonicGain ||
+      !panDepthGain ||
+      !pulseGain ||
+      !beatDepthGain ||
+      !warmthFilter ||
+      !perceptualGain
+    ) {
+      return;
+    }
     const now = ctx.currentTime;
-    const freq = Math.max(30, Math.min(8000, opts.frequencyHz));
-    oscMain.type = opts.waveform;
-    oscMain.frequency.setTargetAtTime(freq, now, 0.02);
-    oscHarmonic.frequency.setTargetAtTime(Math.min(12000, freq * 2.5), now, 0.02);
-    harmonicGain.gain.setTargetAtTime(Math.max(0, Math.min(0.6, opts.harmonicMix * 0.45)), now, 0.025);
+    const tc = 0.14;
+    const p = computeListeningGraphParams(opts.target, opts.trimOffsetHz);
+
+    if (oscLeft.type !== opts.target.waveform) {
+      oscLeft.type = opts.target.waveform;
+    }
+    if (oscRight.type !== opts.target.waveform) {
+      oscRight.type = opts.target.waveform;
+    }
+
+    oscLeft.frequency.setTargetAtTime(p.leftHz, now, tc);
+    oscRight.frequency.setTargetAtTime(p.rightHz, now, tc);
+    oscSub.frequency.setTargetAtTime(p.subHz, now, tc);
+    oscHarmonic.frequency.setTargetAtTime(p.shimmerHz, now, tc);
+    oscBeat.frequency.setTargetAtTime(p.beatHz, now, tc);
+    oscPan.frequency.setTargetAtTime(p.panRateHz, now, tc);
+
+    leftPanner.pan.setTargetAtTime(-p.width, now, tc);
+    rightPanner.pan.setTargetAtTime(p.width, now, tc);
+    panDepthGain.gain.setTargetAtTime(p.panDepth, now, tc);
+    subGain.gain.setTargetAtTime(p.subLevel, now, tc);
+    harmonicGain.gain.setTargetAtTime(p.shimmerLevel, now, tc);
+    pulseGain.gain.setTargetAtTime(p.pulseBase, now, tc);
+    beatDepthGain.gain.setTargetAtTime(p.modDepth, now, tc);
+
+    warmthFilter.frequency.setTargetAtTime(p.cutoffHz, now, tc);
+    warmthFilter.Q.setTargetAtTime(p.filterQ, now, tc);
+    perceptualGain.gain.setTargetAtTime(p.perceptualLinear, now, tc);
+
     setMonitor(opts.monitorEnabled, opts.monitorGain);
   };
 
   const startMic = async () => {
     if (!isMicCaptureSupported()) {
-      throw new Error('Microphone capture is unavailable in this browser context. Use Test Synth or Audio File.');
+      throw new Error('Microphone capture is unavailable in this browser context. Use Synth or Audio File.');
     }
     teardownSource();
 
@@ -318,7 +626,7 @@ export function createAudioTelemetryEngine(fftSize = 2048): AudioTelemetryEngine
         stream = await navigator.mediaDevices.getUserMedia({ audio: true });
       } catch (err) {
         const message = err instanceof Error ? err.message : 'Microphone permission denied.';
-        throw new Error(`Microphone access blocked (${message}). Try Test Synth or Audio File instead.`);
+        throw new Error(`Microphone access blocked (${message}). Try Synth or Audio File instead.`);
       }
     }
 
@@ -329,7 +637,6 @@ export function createAudioTelemetryEngine(fftSize = 2048): AudioTelemetryEngine
     micStream = stream;
     sourceNode = micNode;
     mode = 'MIC';
-    // Always keep monitor muted on microphone to prevent acoustic feedback loops.
     setMonitor(false, 0);
   };
 
@@ -382,6 +689,13 @@ export function createAudioTelemetryEngine(fftSize = 2048): AudioTelemetryEngine
 
   const dispose = () => {
     teardownSource();
+    for (const node of [safetyPadGain, masterLimiter, softClipper, analyser, monitorGainNode]) {
+      try {
+        node?.disconnect();
+      } catch {
+        // Ignore disconnect edge cases
+      }
+    }
     if (ctx && ctx.state !== 'closed') {
       ctx.close().catch(() => {
         // Ignore close errors on unmount
@@ -389,6 +703,9 @@ export function createAudioTelemetryEngine(fftSize = 2048): AudioTelemetryEngine
     }
     ctx = null;
     analyser = null;
+    safetyPadGain = null;
+    masterLimiter = null;
+    softClipper = null;
     monitorGainNode = null;
   };
 
@@ -446,7 +763,6 @@ export function createAudioTelemetryEngine(fftSize = 2048): AudioTelemetryEngine
     const dominantHz = maxBinVal > 8 ? maxBinIndex * binHz : 0;
     const centroidHz = magSum > 0.05 ? weightedSum / magSum : 0;
 
-    // 7-band energy aggregation
     const bands: AudioBandMetric[] = DEFAULT_AUDIO_BANDS.map((def, idx) => {
       const startBin = Math.max(1, Math.floor(def.minHz / binHz));
       const endBin = Math.min(binCount - 1, Math.ceil(def.maxHz / binHz));
@@ -471,7 +787,6 @@ export function createAudioTelemetryEngine(fftSize = 2048): AudioTelemetryEngine
       };
     });
 
-    // Downsample waveform (128 pts) and spectrum (64 log-spaced pts) for crisp canvas rendering
     const waveform: number[] = new Array(128);
     const waveStep = n / 128;
     for (let i = 0; i < 128; i += 1) {
@@ -515,7 +830,7 @@ export function createAudioTelemetryEngine(fftSize = 2048): AudioTelemetryEngine
 
   return {
     startSynth,
-    updateSynth,
+    applyProbeTarget,
     startMic,
     startFile,
     toggleFilePlayback,
@@ -567,7 +882,7 @@ function triggerDownload(content: string, filename: string, mimeType: string) {
 
 export function downloadAudioTelemetryJson(history: AudioTelemetrySnapshot[]) {
   const payload = {
-    engine: 'SY4-EEG BlockMind Web Audio Telemetry',
+    engine: 'SY4-EEG BlockMind Web Audio Telemetry (Backend Wave-Round Locked)',
     capturedAt: new Date().toISOString(),
     sampleCount: history.length,
     samples: history,

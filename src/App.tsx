@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import {
   Activity,
+  AudioWaveform,
   Bot,
   Code2,
   Cpu,
@@ -20,6 +21,8 @@ import {
   Workflow,
 } from 'lucide-react';
 import { AssistantTab } from './components/AssistantTab';
+import { AudioControlBar } from './components/AudioControlBar';
+import { AudioTelemetryPanel } from './components/AudioTelemetryPanel';
 import {
   BenchmarkReportModal,
   EmbeddedProfilerModal,
@@ -41,6 +44,7 @@ import { PresetExportModal } from './components/PresetExportModal';
 import { SpectTab } from './components/SpectTab';
 import { TunnelTab } from './components/TunnelTab';
 import { UnicriticTab } from './components/UnicriticTab';
+import { useAudioTelemetry } from './hooks/useAudioTelemetry';
 import { useAxiomEngine } from './hooks/useAxiomEngine';
 import { evaluateAtlasOdmState } from './services/atlasOdmService';
 import {
@@ -56,6 +60,7 @@ import { CONTRACT_PHASES, HUD_TABS, HudTab, UNICRITIC_LEVEL_META } from './types
 
 const TAB_ICONS: Record<HudTab, React.FC<{ className?: string }>> = {
   TUNNEL: Layers,
+  AUDIO: AudioWaveform,
   BIOMETRICS: Activity,
   UNICRITIC: ShieldAlert,
   CODEX: Cpu,
@@ -68,6 +73,7 @@ const TAB_ICONS: Record<HudTab, React.FC<{ className?: string }>> = {
 
 export function App() {
   const engine = useAxiomEngine();
+  const audio = useAudioTelemetry();
   const { state, vault } = engine;
   const [cockpitExpanded, setCockpitExpanded] = useState<boolean>(() => Boolean(loadWorkbenchPrefs().cockpitExpanded));
   const [customPresets, setCustomPresets] = useState<WorkspacePreset[]>(() => loadCustomPresets());
@@ -386,6 +392,13 @@ export function App() {
               </button>
             </div>
 
+            {/* Always-Visible Persistent Audio Control Bar (separate from Assist TTS) */}
+            <AudioControlBar
+              audio={audio}
+              isAudioTabActive={state.activeTab === 'AUDIO'}
+              onOpenAudioTab={() => engine.updateField('activeTab', 'AUDIO')}
+            />
+
             {/* Scrollable Active Tab Body */}
             <div className="flex-1 overflow-y-auto overflow-x-hidden">
               {state.activeTab === 'TUNNEL' && (
@@ -404,12 +417,20 @@ export function App() {
                   onCycleSonicSwap={engine.cycleSonicSwapMode}
                   onToggleAtlasFlag={handleToggleAtlasFlag}
                   onSelectCenterLine={handleSelectCenterLine}
+                  onOpenAudioTab={() => engine.updateField('activeTab', 'AUDIO')}
                 />
+              )}
+
+              {state.activeTab === 'AUDIO' && (
+                <AudioTelemetryPanel audio={audio} />
               )}
 
               {state.activeTab === 'BIOMETRICS' && (
                 <BiometricsTab
                   state={state}
+                  probeState={audio.probeState}
+                  probeStatus={audio.probeStatus}
+                  onOpenAudioTab={() => engine.updateField('activeTab', 'AUDIO')}
                   onUpdateField={engine.updateField}
                   onUpdateEegBand={engine.updateEegBand}
                   onApplyPreset={engine.applyBiometricPreset}
@@ -545,6 +566,7 @@ export function App() {
       {state.showProtocolOModal && (
         <ProtocolOModal
           state={state}
+          probeState={audio.probeState}
           onGenerateCert={engine.generateProtocolOCert}
           onClose={() => engine.updateField('showProtocolOModal', false)}
         />

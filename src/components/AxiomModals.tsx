@@ -171,13 +171,23 @@ export const EmbeddedProfilerModal: React.FC<{ onClose: () => void }> = ({ onClo
 
 export const ProtocolOModal: React.FC<{
   state: AxiomState;
+  probeState?: {
+    roundLabel: string;
+    cycleIndex: number;
+    roundIndex: number;
+    digestSha256: string;
+    target: { carrierHz: number; beatHz: number; waveform: string };
+  } | null;
   onGenerateCert: () => void;
   onClose: () => void;
-}> = ({ state, onGenerateCert, onClose }) => {
+}> = ({ state, probeState, onGenerateCert, onClose }) => {
   const [results, setResults] = useState<Record<string, string>>({});
 
   const runProbe = (fnId: string) => {
     const s = state;
+    const probeNote = probeState
+      ? `Wave Probe LIVE · ${probeState.roundLabel} (C${probeState.cycleIndex}·R${probeState.roundIndex + 1}) · ${probeState.target.carrierHz}Hz/${probeState.target.beatHz}Hz ${probeState.target.waveform} · SHA ${probeState.digestSha256}`
+      : 'Wave Probe offline (start Express server.ts)';
     const outputMap: Record<string, string> = {
       probe: `ODM GATE=${s.atlasOdmState.odmGateOn ? 'ON' : 'OFF'} · 5/5 domains air-gapped · Reg 0x200F nominal · spine SHA ${s.atlasOdmState.spineSealSha256}`,
       semanticAnalyze: `RGB=${s.rgbMode} · Dominant ${s.dominantFrequencyHz.toFixed(1)} Hz · Coherence ${s.phaseCoherencePct}% · lieFlag=${s.atlasOdmState.orIfLieDetected}`,
@@ -185,7 +195,7 @@ export const ProtocolOModal: React.FC<{
       visualAudit: `Shader=${s.activeShader} · Entropy=${s.perturbation.toFixed(2)} · GLSL Gate=${s.glslGateTrue} · Unicritic=${s.unicriticEvaluation.consensusScore}%`,
       bodyScanner: `6-Path Bus Health=${s.spectSensorHealthPct}% · Packets=${s.spectSensorPackets} · Sim Stability=${s.hardwareTelemetry.somaticStabilityPct}%`,
       networkProbe: `Shield-Lowstack check:pass:true_only=${s.localInterconnectState.checkPassTrueOnly} · External egress blocked (offline mode)`,
-      voiceBriefing: `Peak sim band=${s.atlasOdmState.fftBands.reduce((best, b) => (b.value > best.value ? b : best), { label: 'MID', value: 0 }).label} · Live Web Audio telemetry active in Tunnel tab (native VoiceInteractionService deferred)`,
+      voiceBriefing: `Peak sim band=${s.atlasOdmState.fftBands.reduce((best, b) => (b.value > best.value ? b : best), { label: 'MID', value: 0 }).label} · ${probeNote}`,
     };
     setResults((prev) => ({ ...prev, [fnId]: outputMap[fnId] ?? 'OK' }));
   };

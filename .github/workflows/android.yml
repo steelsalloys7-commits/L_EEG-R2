@@ -1,4 +1,4 @@
-name: Android
+name: Android APK Build & Verify
 
 on:
   push:
@@ -23,6 +23,27 @@ on:
       - "scripts/ble_permission_check.sh"
       - ".github/workflows/android.yml"
   workflow_dispatch:
+    inputs:
+      flavor:
+        description: "Flavor(s) to build"
+        required: false
+        default: "all"
+        type: choice
+        options:
+          - all
+          - offline
+          - lan
+          - online
+      build_release:
+        description: "Build release APK(s) (signed if ANDROID_KEYSTORE_* secrets are set, otherwise unsigned)"
+        required: false
+        default: true
+        type: boolean
+      run_emulator:
+        description: "Run API 30 & API 36 emulator install, BLE permission & ACTION_ASSIST checks"
+        required: false
+        default: true
+        type: boolean
 
 permissions:
   contents: read
@@ -33,55 +54,136 @@ concurrency:
 
 jobs:
   build_and_test:
-    name: Build, Test & SHA-256 Verify (:app)
+    name: Build APKs, Unit Tests, Lint & SHA-256 (:app)
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 35
+    env:
+      TARGET_FLAVOR: ${{ github.event_name == 'workflow_dispatch' && inputs.flavor || (github.event_name == 'pull_request' && 'offline' || 'all') }}
+      BUILD_RELEASE: ${{ github.event_name == 'workflow_dispatch' && inputs.build_release || (github.event_name == 'pull_request' && 'false' || 'true') }}
     steps:
       - uses: actions/checkout@v4
+
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: "17"
+
       - uses: android-actions/setup-android@v3
         with:
           packages: "platform-tools build-tools;36.0.0 platforms;android-36"
+
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.11.1"
+
       - name: Ensure executable scripts
         run: chmod +x gradlew scripts/android_dev.sh scripts/ble_permission_check.sh
-      - name: Step 1 - Unit tests, offline debug APK build, and SHA-256 verify
-        run: scripts/android_dev.sh all
-      - name: Summarize APK digests
+
+      - name: Run unit tests (${{ env.TARGET_FLAVOR }})
+        run: scripts/android_dev.sh test "$TARGET_FLAVOR"
+
+      - name: Run Android Lint (offlineDebug)
+        run: scripts/android_dev.sh lint offline
+
+      - name: Build debug APK(s) (${{ env.TARGET_FLAVOR }})
+        run: scripts/android_dev.sh build "$TARGET_FLAVOR"
+
+      - name: Decode optional release signing keystore
+        if: env.BUILD_RELEASE == 'true'
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PWD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PWD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [[ -n "$KEYSTORE_B64" && -n "$KEYSTORE_PWD" && -n "$KEY_ALIAS" && -n "$KEY_PWD" ]]; then
+            KS_FILE="$RUNNER_TEMP/leeg-release.jks"
+            printf '%s' "$KEYSTORE_B64" | base64 --decode > "$KS_FILE"
+            echo "ANDROID_KEYSTORE_PATH=$KS_FILE" >> "$GITHUB_ENV"
+            echo "RELEASE_SIGNING_MODE=SIGNED" >> "$GITHUB_ENV"
+            echo "[android-ci] Release signing keystore decoded (secrets present)."
+          else
+            echo "RELEASE_SIGNING_MODE=UNSIGNED" >> "$GITHUB_ENV"
+            echo "[android-ci] ANDROID_KEYSTORE_* secrets not configured — building unsigned release APK(s)."
+          fi
+
+      - name: Build release APK(s) (${{ env.TARGET_FLAVOR }})
+        if: env.BUILD_RELEASE == 'true'
+        env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: scripts/android_dev.sh release "$TARGET_FLAVOR"
+
+      - name: Remove temporary keystore from runner
+        if: always()
+        run: rm -f "$RUNNER_TEMP/leeg-release.jks"
+
+      - name: Compute and verify APK SHA-256 digests
+        run: scripts/android_dev.sh sha256
+
+      - name: Summarize APK builds & SHA-256 digests
         run: |
           {
-            echo '### Offline Debug APK SHA-256 Digests'
-            echo '```'
-            cat app/build/outputs/apk/offline/debug/SHA256SUMS
-            echo '```'
+            echo "### L_EEG-R2 Android APK Build Summary"
+            echo "- Flavors: \`$TARGET_FLAVOR\`"
+            echo "- Release APKs: \`$BUILD_RELEASE\` (\`${RELEASE_SIGNING_MODE:-SKIPPED}\`)"
+            echo ""
+            for f in $(find app/build/outputs/apk -name SHA256SUMS | sort); do
+              echo "**\`$f\`**"
+              echo '```'
+              cat "$f"
+              echo '```'
+            done
           } >> "$GITHUB_STEP_SUMMARY"
-      - uses: actions/upload-artifact@v4
+
+      - name: Upload debug APK artifact(s)
+        uses: actions/upload-artifact@v4
         with:
           name: debug-apks
+          if-no-files-found: error
+          path: |
+            app/build/outputs/apk/*/debug/*.apk
+            app/build/outputs/apk/*/debug/SHA256SUMS
+
+      - name: Upload offline debug APK for emulator matrix
+        if: hashFiles('app/build/outputs/apk/offline/debug/*.apk') != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: offline-debug-apk
+          if-no-files-found: ignore
           path: |
             app/build/outputs/apk/offline/debug/*.apk
             app/build/outputs/apk/offline/debug/SHA256SUMS
-      - name: Collect failure logs
-        if: failure()
-        run: |
-          mkdir -p ci-logs
-          cp -r app/build/reports ci-logs/reports 2>/dev/null || true
-      - uses: actions/upload-artifact@v4
-        if: failure()
+
+      - name: Upload release APK artifact(s)
+        if: env.BUILD_RELEASE == 'true'
+        uses: actions/upload-artifact@v4
         with:
-          name: build-failure-logs
-          path: ci-logs
+          name: release-apks
+          if-no-files-found: warn
+          path: |
+            app/build/outputs/apk/*/release/*.apk
+            app/build/outputs/apk/*/release/SHA256SUMS
+
+      - name: Upload unit test & lint reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-reports
           if-no-files-found: ignore
-          retention-days: 7
+          retention-days: 14
+          path: |
+            app/build/reports/tests/**
+            app/build/reports/lint-results-*.html
+            app/build/reports/lint-results-*.xml
 
   emulator_verify:
     name: Emulator Verify (API ${{ matrix.api-level }})
     needs: build_and_test
+    if: >-
+      (github.event_name != 'workflow_dispatch' || inputs.run_emulator != false) &&
+      (github.event_name != 'workflow_dispatch' || inputs.flavor == 'all' || inputs.flavor == 'offline')
     runs-on: ubuntu-latest
     timeout-minutes: 30
     strategy:
@@ -94,20 +196,26 @@ jobs:
       ANDROID_AVD_HOME: /home/runner/.android/avd
     steps:
       - uses: actions/checkout@v4
+
       - uses: actions/download-artifact@v4
         with:
-          name: debug-apks
+          name: offline-debug-apk
           path: app/build/outputs/apk/offline/debug
-      - name: Verify downloaded APK SHA-256
+
+      - name: Verify offline debug APK SHA-256
         run: (cd app/build/outputs/apk/offline/debug && sha256sum -c SHA256SUMS)
+
       - name: Ensure executable scripts
         run: chmod +x scripts/android_dev.sh scripts/ble_permission_check.sh
+
       - name: Enable KVM
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
           if [ -e /dev/kvm ]; then sudo chmod 666 /dev/kvm; fi
-      - name: Step 2 - Install, launch, and check BLE permissions
+
+      - name: Install, check BLE permissions & test ACTION_ASSIST
+        if: hashFiles('app/build/outputs/apk/offline/debug/*.apk') != ''
         timeout-minutes: 20
         uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
         with:
@@ -119,11 +227,14 @@ jobs:
           script: |
             scripts/android_dev.sh install
             scripts/ble_permission_check.sh
+            scripts/android_dev.sh assist-check
+
       - name: Collect emulator failure logs
         if: failure()
         run: |
           mkdir -p ci-logs
           adb logcat -d > ci-logs/logcat-api-${{ matrix.api-level }}.txt 2>&1 || true
+
       - uses: actions/upload-artifact@v4
         if: failure()
         with:

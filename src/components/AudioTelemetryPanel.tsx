@@ -1,112 +1,72 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useRef } from 'react';
 import {
   AudioWaveform,
   Download,
   FileAudio,
+  Lock,
   Mic,
   Pause,
   Play,
+  SkipForward,
   Square,
   Volume2,
   VolumeX,
 } from 'lucide-react';
 import {
-  AudioSourceMode,
-  AudioTelemetryEngine,
-  AudioTelemetryFrame,
-  AudioTelemetrySnapshot,
-  createAudioTelemetryEngine,
-  downloadAudioTelemetryCsv,
-  downloadAudioTelemetryJson,
-  EMPTY_TELEMETRY_FRAME,
-  frameToSnapshot,
-  isMicCaptureSupported,
-  isWebAudioSupported,
-  SynthWaveform,
-} from '../services/audioTelemetryService';
+  getListeningProfileSpec,
+  WAVE_BAND_META,
+  WAVE_LISTENING_PROFILES,
+  WAVE_PROBE_LOCK_BOUNDS,
+  WAVE_ROUND_PRESETS,
+} from '../../shared/waveProbeContract';
+import {
+  AudioTelemetryController,
+  MAX_AUDIO_HISTORY_SAMPLES,
+} from '../hooks/useAudioTelemetry';
+import { AudioTelemetryFrame } from '../services/audioTelemetryService';
 import { HudCard } from './HudPrimitives';
 
 const BAND_COLORS = ['#FF0055', '#FF6B00', '#FFAA00', '#00FF9D', '#00F3FF', '#60A5FA', '#B829FF'];
-const WAVEFORMS: SynthWaveform[] = ['sine', 'triangle', 'sawtooth', 'square'];
-const MAX_HISTORY_SAMPLES = 180;
 
 interface AudioTelemetryPanelProps {
-  /** Optional callback to notify parent of live active source status (throttled). */
-  onStatusChange?: (active: boolean, source: AudioSourceMode) => void;
+  audio: AudioTelemetryController;
 }
 
-export const AudioTelemetryPanel: React.FC<AudioTelemetryPanelProps> = ({ onStatusChange }) => {
-  const engineRef = useRef<AudioTelemetryEngine | null>(null);
+/**
+ * Dedicated Audio Studio tab driven by the single shared AudioTelemetryController.
+ * Synth carrier frequency, waveform, harmonic mix, and beat LFO are locked strictly
+ * to the Express backend async Wave-Round Probe — users may only apply bounded
+ * micro-trim (+/-8 Hz), select/advance backend wave rounds, or adjust monitor mute/gain.
+ */
+export const AudioTelemetryPanel: React.FC<AudioTelemetryPanelProps> = ({ audio }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
-  const rafRef = useRef<number | null>(null);
-  const lastUiPushRef = useRef<number>(0);
-  const lastHistoryPushRef = useRef<number>(0);
-  const historyRef = useRef<AudioTelemetrySnapshot[]>([]);
 
-  const [source, setSource] = useState<AudioSourceMode>('OFF');
-  const [frame, setFrame] = useState<AudioTelemetryFrame>(EMPTY_TELEMETRY_FRAME);
-  const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const [sampleCount, setSampleCount] = useState<number>(0);
+  const {
+    source,
+    frame,
+    errorMsg,
+    sampleCount,
+    probeStatus,
+    probeState,
+    probeError,
+    trimOffsetHz,
+    monitorEnabled,
+    monitorGain,
+    fileName,
+    filePlaying,
+    webAudioOk,
+    micOk,
+  } = audio;
 
-  // Synth controls (monitor muted by default so live telemetry starts silently)
-  const [synthFreq, setSynthFreq] = useState<number>(432);
-  const [synthWave, setSynthWave] = useState<SynthWaveform>('sine');
-  const [harmonicMix, setHarmonicMix] = useState<number>(0.35);
-  const [monitorEnabled, setMonitorEnabled] = useState<boolean>(false);
-  const [monitorGain, setMonitorGain] = useState<number>(0.12);
-
-  // File state
-  const [fileName, setFileName] = useState<string | null>(null);
-  const [filePlaying, setFilePlaying] = useState<boolean>(false);
-
-  const webAudioOk = isWebAudioSupported();
-  const micOk = isMicCaptureSupported();
-
-  // Initialize engine once & clean up on unmount
-  useEffect(() => {
-    const engine = createAudioTelemetryEngine(2048);
-    engineRef.current = engine;
-    return () => {
-      if (rafRef.current !== null) cancelAnimationFrame(rafRef.current);
-      engine.dispose();
-      engineRef.current = null;
-    };
-  }, []);
-
-  // Push synth parameter changes smoothly into running oscillators
-  useEffect(() => {
-    if (source === 'SYNTH' && engineRef.current) {
-      engineRef.current.updateSynth({
-        frequencyHz: synthFreq,
-        waveform: synthWave,
-        harmonicMix,
-        monitorEnabled,
-        monitorGain,
-      });
-    }
-  }, [source, synthFreq, synthWave, harmonicMix, monitorEnabled, monitorGain]);
-
-  // Push monitor changes for file playback
-  useEffect(() => {
-    if (source === 'FILE' && engineRef.current) {
-      engineRef.current.setMonitor(monitorEnabled, monitorGain);
-    }
-  }, [source, monitorEnabled, monitorGain]);
-
-  // Notify parent on source change
-  useEffect(() => {
-    onStatusChange?.(source !== 'OFF', source);
-  }, [source, onStatusChange]);
-
-  // Canvas & throttled telemetry sampling loop
+  // 60 FPS oscilloscope + log-frequency FFT spectrum drawn directly from shared engine
   useEffect(() => {
     const drawFrame = (data: AudioTelemetryFrame) => {
       const canvas = canvasRef.current;
       if (!canvas) return;
       const dpr = Math.min(2, window.devicePixelRatio || 1);
       const cssW = canvas.clientWidth || 320;
-      const cssH = canvas.clientHeight || 112;
+      const cssH = canvas.clientHeight || 148;
       if (canvas.width !== Math.round(cssW * dpr) || canvas.height !== Math.round(cssH * dpr)) {
         canvas.width = Math.round(cssW * dpr);
         canvas.height = Math.round(cssH * dpr);
@@ -116,13 +76,11 @@ export const AudioTelemetryPanel: React.FC<AudioTelemetryPanelProps> = ({ onStat
       ctx2d.save();
       ctx2d.scale(dpr, dpr);
 
-      // Background obsidian
       ctx2d.fillStyle = '#050711';
       ctx2d.fillRect(0, 0, cssW, cssH);
 
       const midSplit = Math.floor(cssH * 0.52);
 
-      // Subtle divider grid
       ctx2d.strokeStyle = 'rgba(148, 163, 184, 0.12)';
       ctx2d.lineWidth = 1;
       ctx2d.beginPath();
@@ -130,7 +88,6 @@ export const AudioTelemetryPanel: React.FC<AudioTelemetryPanelProps> = ({ onStat
       ctx2d.lineTo(cssW, midSplit);
       ctx2d.stroke();
 
-      // Center zero-axis for oscilloscope
       const waveCenter = midSplit / 2;
       ctx2d.strokeStyle = 'rgba(103, 232, 249, 0.16)';
       ctx2d.setLineDash([3, 3]);
@@ -140,9 +97,12 @@ export const AudioTelemetryPanel: React.FC<AudioTelemetryPanelProps> = ({ onStat
       ctx2d.stroke();
       ctx2d.setLineDash([]);
 
-      // Time-domain waveform
       const wf = data.waveform;
-      ctx2d.strokeStyle = data.clipping ? '#FF0055' : data.active ? '#67e8f9' : 'rgba(148, 163, 184, 0.32)';
+      ctx2d.strokeStyle = data.clipping
+        ? '#FF0055'
+        : data.active
+          ? '#67e8f9'
+          : 'rgba(148, 163, 184, 0.32)';
       ctx2d.lineWidth = 1.6;
       ctx2d.beginPath();
       for (let i = 0; i < wf.length; i += 1) {
@@ -154,7 +114,6 @@ export const AudioTelemetryPanel: React.FC<AudioTelemetryPanelProps> = ({ onStat
       }
       ctx2d.stroke();
 
-      // Bottom FFT log-frequency spectrum bars
       const spec = data.spectrum;
       const barTop = midSplit + 6;
       const barMaxH = cssH - barTop - 4;
@@ -176,12 +135,11 @@ export const AudioTelemetryPanel: React.FC<AudioTelemetryPanelProps> = ({ onStat
                   ? '#00F3FF'
                   : '#B829FF';
         ctx2d.fillStyle = data.active ? color : 'rgba(148, 163, 184, 0.18)';
-        ctx2d.globalAlpha = data.active ? 0.82 : 0.4;
+        ctx2d.globalAlpha = data.active ? 0.84 : 0.4;
         ctx2d.fillRect(i * step + 0.5, cssH - 4 - h, barW, h);
       }
       ctx2d.globalAlpha = 1;
 
-      // Tiny corner labels
       ctx2d.fillStyle = 'rgba(148, 163, 184, 0.65)';
       ctx2d.font = '9px "JetBrains Mono", ui-monospace, monospace';
       ctx2d.fillText('WAVEFORM', 6, 11);
@@ -190,293 +148,505 @@ export const AudioTelemetryPanel: React.FC<AudioTelemetryPanelProps> = ({ onStat
       ctx2d.restore();
     };
 
-    if (source === 'OFF') {
-      drawFrame(EMPTY_TELEMETRY_FRAME);
-      return;
-    }
+    return audio.subscribeFrame(drawFrame);
+  }, [audio.subscribeFrame]);
 
-    const tick = (now: number) => {
-      const engine = engineRef.current;
-      if (!engine) return;
-      const next = engine.sample();
-      drawFrame(next);
-
-      if (now - lastUiPushRef.current >= 80) {
-        lastUiPushRef.current = now;
-        setFrame(next);
-        if (next.source === 'FILE') {
-          setFilePlaying(engine.getFileState().playing);
-        }
-      }
-
-      if (next.active && now - lastHistoryPushRef.current >= 250) {
-        lastHistoryPushRef.current = now;
-        historyRef.current.push(frameToSnapshot(next));
-        if (historyRef.current.length > MAX_HISTORY_SAMPLES) {
-          historyRef.current.shift();
-        }
-        setSampleCount(historyRef.current.length);
-      }
-
-      rafRef.current = requestAnimationFrame(tick);
-    };
-
-    rafRef.current = requestAnimationFrame(tick);
-    return () => {
-      if (rafRef.current !== null) {
-        cancelAnimationFrame(rafRef.current);
-        rafRef.current = null;
-      }
-    };
-  }, [source]);
-
-  const handleStartSynth = async () => {
-    setErrorMsg(null);
-    if (!engineRef.current) return;
-    try {
-      await engineRef.current.startSynth({
-        frequencyHz: synthFreq,
-        waveform: synthWave,
-        harmonicMix,
-        monitorEnabled,
-        monitorGain,
-      });
-      setSource('SYNTH');
-      setFileName(null);
-      setFilePlaying(false);
-    } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Unable to start Web Audio synth.');
-    }
-  };
-
-  const handleStartMic = async () => {
-    setErrorMsg(null);
-    if (!engineRef.current) return;
-    try {
-      await engineRef.current.startMic();
-      setSource('MIC');
-      setFileName(null);
-      setFilePlaying(false);
-    } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Unable to access microphone.');
-    }
-  };
-
-  const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = '';
-    if (!file || !engineRef.current) return;
-    setErrorMsg(null);
-    try {
-      const info = await engineRef.current.startFile(file, monitorEnabled, monitorGain);
-      setSource('FILE');
-      setFileName(info.name);
-      setFilePlaying(true);
-    } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Unable to decode selected audio file.');
-    }
-  };
-
-  const handleToggleFilePlay = async () => {
-    if (!engineRef.current || source !== 'FILE') return;
-    try {
-      const playing = await engineRef.current.toggleFilePlayback();
-      setFilePlaying(playing);
-    } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Playback interrupted.');
-    }
-  };
-
-  const handleStop = () => {
-    engineRef.current?.stop();
-    setSource('OFF');
-    setFrame(EMPTY_TELEMETRY_FRAME);
-    setFilePlaying(false);
-    setErrorMsg(null);
-  };
-
-  const handleExportCsv = () => {
-    const payload = historyRef.current.length > 0 ? historyRef.current : [frameToSnapshot(frame)];
-    downloadAudioTelemetryCsv(payload);
-  };
-
-  const handleExportJson = () => {
-    const payload = historyRef.current.length > 0 ? historyRef.current : [frameToSnapshot(frame)];
-    downloadAudioTelemetryJson(payload);
-  };
-
-  const handleClearLog = () => {
-    historyRef.current = [];
-    setSampleCount(0);
+    if (file) void audio.startFile(file);
   };
 
   const statusLabel =
     source === 'OFF' ? 'STANDBY' : frame.clipping ? 'CLIPPING' : `LIVE · ${source}`;
   const statusColor =
     source === 'OFF' ? '#94A3B8' : frame.clipping ? '#FF0055' : '#00FF9D';
+  const listening = probeState?.target.listening ?? null;
+  const lockedCarrier = probeState ? probeState.target.carrierHz + trimOffsetHz : 0;
+  const lockedLeftHz = listening ? listening.leftHz + trimOffsetHz : 0;
+  const lockedRightHz = listening ? listening.rightHz + trimOffsetHz : 0;
 
   return (
-    <HudCard accent={source !== 'OFF' ? 'cyan' : 'slate'}>
-      <div className="mb-2 flex flex-wrap items-start justify-between gap-2">
-        <div className="min-w-0">
-          <div className="flex items-center gap-1.5">
-            <AudioWaveform className="h-3.5 w-3.5 text-cyan-300" />
-            <h3 className="font-display text-[12px] font-bold tracking-wider text-[#E2E8F0]">
-              Live Web Audio Telemetry
-            </h3>
+    <div className="space-y-3 p-3 pb-6">
+      {/* 1. Backend Async Wave-Round Probe (Authoritative Synth Clock) */}
+      <HudCard accent={probeStatus === 'LIVE' ? 'green' : 'amber'}>
+        <div className="mb-2 flex flex-wrap items-start justify-between gap-2">
+          <div className="min-w-0">
+            <div className="flex items-center gap-1.5">
+              <Lock className="h-3.5 w-3.5 text-[#00FF9D]" />
+              <h3 className="font-display text-[12px] font-bold tracking-wider text-[#E2E8F0]">
+                Backend Wave-Round Probe
+              </h3>
+            </div>
+            <p className="mt-0.5 text-[11px] leading-snug text-[#94A3B8]">
+              Async SSE stream locking synth carrier, beat LFO, waveform & harmonics to{' '}
+              <span className="font-mono-tech text-slate-200">δ/θ/α/β/γ</span> rounds
+            </p>
           </div>
-          <p className="mt-0.5 text-[11px] leading-snug text-[#94A3B8]">
-            Real browser <span className="font-mono-tech text-slate-300">AnalyserNode</span> FFT
-            (2048 pts · {frame.sampleRate.toLocaleString()} Hz) · offline, no external API
-          </p>
+          <span
+            className="shrink-0 whitespace-nowrap font-mono-tech text-[10px] font-bold"
+            style={{
+              color:
+                probeStatus === 'LIVE'
+                  ? probeState?.running
+                    ? '#00FF9D'
+                    : '#FFAA00'
+                  : '#FF0055',
+            }}
+          >
+            {probeStatus === 'LIVE'
+              ? probeState?.running
+                ? 'SSE LIVE'
+                : 'PAUSED'
+              : probeStatus}
+          </span>
         </div>
-        <span
-          className="shrink-0 whitespace-nowrap font-mono-tech text-[11px] font-bold"
-          style={{ color: statusColor }}
-        >
-          {statusLabel}
-        </span>
-      </div>
 
-      {/* Signal Source Controls */}
-      <div className="mb-2.5 flex flex-wrap items-center gap-1.5">
-        <button
-          type="button"
-          disabled={!webAudioOk}
-          onClick={handleStartSynth}
-          className={`shrink-0 whitespace-nowrap flex items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-[11px] font-semibold transition cursor-pointer disabled:opacity-40 ${
-            source === 'SYNTH'
-              ? 'border-cyan-300/60 bg-cyan-400/20 text-cyan-200'
-              : 'border-slate-400/20 bg-[#050711]/70 text-slate-200 hover:border-cyan-300/40'
-          }`}
-        >
-          <AudioWaveform className="h-3.5 w-3.5" />
-          Test Synth
-        </button>
+        {probeError && (
+          <div className="mb-2 rounded-lg border border-[#FFAA00]/40 bg-[#FFAA00]/10 px-2.5 py-1.5 text-[11px] text-[#FDE68A]">
+            {probeError}
+          </div>
+        )}
 
-        <button
-          type="button"
-          disabled={!webAudioOk || !micOk}
-          onClick={handleStartMic}
-          className={`shrink-0 whitespace-nowrap flex items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-[11px] font-semibold transition cursor-pointer disabled:opacity-40 ${
-            source === 'MIC'
-              ? 'border-[#00FF9D]/60 bg-[#00FF9D]/18 text-[#00FF9D]'
-              : 'border-slate-400/20 bg-[#050711]/70 text-slate-200 hover:border-[#00FF9D]/40'
-          }`}
-        >
-          <Mic className="h-3.5 w-3.5" />
-          Mic Input
-        </button>
+        {probeState && (
+          <>
+            {/* Autonomous Crystallization meter */}
+            {listening && (
+              <div className="mb-2.5 rounded-xl border border-cyan-300/20 bg-[#050711]/75 p-2">
+                <div className="mb-1 flex items-center justify-between gap-2 text-[10px]">
+                  <span className="font-semibold text-slate-200">
+                    Autonomous Crystallization
+                  </span>
+                  <span
+                    className="font-mono-tech font-bold tabular-nums"
+                    style={{
+                      color:
+                        listening.crystalState === 'LOCKED'
+                          ? '#00FF9D'
+                          : listening.crystalState === 'CONVERGING'
+                            ? '#67E8F9'
+                            : '#FFAA00',
+                    }}
+                  >
+                    {listening.crystalState} · {Math.round(listening.crystallizationPct)}%
+                  </span>
+                </div>
+                <div className="h-1.5 w-full overflow-hidden rounded-full bg-[#0C1322]">
+                  <div
+                    className="h-full rounded-full transition-all duration-300"
+                    style={{
+                      width: `${Math.min(100, Math.max(0, listening.crystallizationPct))}%`,
+                      background:
+                        listening.crystalState === 'LOCKED'
+                          ? 'linear-gradient(90deg, #00F3FF, #00FF9D)'
+                          : listening.crystalState === 'CONVERGING'
+                            ? 'linear-gradient(90deg, #A78BFA, #67E8F9)'
+                            : '#FFAA00',
+                    }}
+                  />
+                </div>
+              </div>
+            )}
 
-        <button
-          type="button"
-          disabled={!webAudioOk}
-          onClick={() => fileInputRef.current?.click()}
-          className={`shrink-0 whitespace-nowrap flex items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-[11px] font-semibold transition cursor-pointer disabled:opacity-40 ${
-            source === 'FILE'
-              ? 'border-violet-400/60 bg-violet-500/20 text-violet-200'
-              : 'border-slate-400/20 bg-[#050711]/70 text-slate-200 hover:border-violet-400/40'
-          }`}
-        >
-          <FileAudio className="h-3.5 w-3.5" />
-          Audio File
-        </button>
-        <input
-          ref={fileInputRef}
-          type="file"
-          accept="audio/*"
-          className="hidden"
-          onChange={handleFileChange}
-        />
+            {/* Active round metadata & progress bar */}
+            <div className="mb-2 flex flex-wrap items-center justify-between gap-2 text-[10px] text-[#94A3B8]">
+              <span>
+                <span className="font-semibold text-slate-100">{probeState.roundLabel}</span>
+                {' · '}
+                Cycle <span className="font-mono-tech tabular-nums">{probeState.cycleIndex}</span>
+                {' · '}
+                Round <span className="font-mono-tech tabular-nums">{probeState.roundIndex + 1}/6</span>
+                {' · '}
+                SHA <span className="font-mono-tech text-cyan-200">{probeState.digestSha256}</span>
+              </span>
+              <span className="font-mono-tech tabular-nums text-slate-300">
+                {probeState.roundProgressPct.toFixed(0)}%
+              </span>
+            </div>
+            <div className="mb-2.5 h-1.5 w-full overflow-hidden rounded-full bg-[#0C1322]">
+              <div
+                className="h-full rounded-full bg-gradient-to-r from-cyan-400 via-[#00FF9D] to-violet-400 transition-all duration-200"
+                style={{ width: `${Math.min(100, probeState.roundProgressPct)}%` }}
+              />
+            </div>
 
-        {source !== 'OFF' && (
+            {/* 5-Band EEG Wave Weights (Delta / Theta / Alpha / Beta / Gamma) */}
+            <div className="mb-2.5 grid grid-cols-5 gap-1.5 rounded-xl border border-[#1E293B] bg-[#050711]/75 p-2">
+              {WAVE_BAND_META.map((band) => {
+                const weight = probeState.weights[band.key];
+                const hz = probeState.target.bandFrequenciesHz[band.key];
+                const isDom = probeState.dominantBand === band.key;
+                return (
+                  <div key={band.key} className="flex flex-col items-center gap-1">
+                    <div className="flex h-12 w-full items-end justify-center rounded bg-[#0C1322] overflow-hidden">
+                      <div
+                        className="w-4 rounded-t transition-all duration-200"
+                        style={{
+                          height: `${Math.max(6, Math.round(weight * 100))}%`,
+                          backgroundColor: band.color,
+                          opacity: isDom ? 1 : 0.65,
+                        }}
+                      />
+                    </div>
+                    <span className={`text-[9px] font-semibold ${isDom ? 'text-white' : 'text-slate-400'}`}>
+                      {band.label.split(' ')[0]}
+                    </span>
+                    <span className="font-mono-tech text-[8px] text-slate-400 tabular-nums">
+                      {Math.round(weight * 100)}% · {hz.toFixed(1)}Hz
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
+
+            {/* Round Controls (user picks server-defined round & profile, NEVER raw DSP params) */}
+            <div className="mb-2 flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => void audio.toggleProbeRunning()}
+                className="shrink-0 whitespace-nowrap flex items-center gap-1 rounded-lg border border-slate-400/25 bg-[#050711] px-2.5 py-1 text-[10px] font-semibold text-slate-200 hover:border-cyan-300/45 cursor-pointer"
+              >
+                {probeState.running ? <Pause className="h-3 w-3" /> : <Play className="h-3 w-3" />}
+                {probeState.running ? 'Pause Cycle' : 'Resume Cycle'}
+              </button>
+              <button
+                type="button"
+                onClick={() => void audio.toggleAutonomousSync()}
+                className={`shrink-0 whitespace-nowrap flex items-center gap-1 rounded-lg border px-2.5 py-1 text-[10px] font-semibold cursor-pointer ${
+                  probeState.autonomousSync
+                    ? 'border-[#00FF9D]/55 bg-[#00FF9D]/14 text-[#00FF9D]'
+                    : 'border-[#FFAA00]/45 bg-[#FFAA00]/10 text-[#FDE68A]'
+                }`}
+              >
+                {probeState.autonomousSync ? 'Auto-Cycle On' : 'Hold Round'}
+              </button>
+              <button
+                type="button"
+                onClick={() => void audio.advanceProbeRound()}
+                className="shrink-0 whitespace-nowrap flex items-center gap-1 rounded-lg border border-cyan-300/40 bg-cyan-400/15 px-2.5 py-1 text-[10px] font-semibold text-cyan-200 hover:bg-cyan-400/25 cursor-pointer"
+              >
+                <SkipForward className="h-3 w-3" />
+                Advance Round
+              </button>
+            </div>
+
+            {/* Listening Profile Selector (server-defined acoustic tuning) */}
+            <div className="mb-2.5">
+              <div className="mb-1 flex items-center justify-between text-[10px] text-[#94A3B8]">
+                <span className="font-semibold text-slate-300">Listening Profile</span>
+                <span className="font-mono-tech text-[9px] text-slate-400">
+                  {getListeningProfileSpec(probeState.listeningProfile).label}
+                </span>
+              </div>
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+                {WAVE_LISTENING_PROFILES.map((profile) => {
+                  const active = probeState.listeningProfile === profile.id;
+                  return (
+                    <button
+                      key={profile.id}
+                      type="button"
+                      title={profile.description}
+                      onClick={() => void audio.setListeningProfile(profile.id)}
+                      className={`rounded-lg border px-2 py-1.5 text-left transition cursor-pointer ${
+                        active
+                          ? 'border-cyan-300/65 bg-cyan-400/16 text-cyan-100'
+                          : 'border-slate-400/16 bg-[#050711]/70 text-slate-300 hover:border-cyan-300/40'
+                      }`}
+                    >
+                      <div className="truncate text-[10px] font-semibold">{profile.label}</div>
+                      <div className="font-mono-tech text-[8px] text-slate-400">
+                        {profile.binauralFactor === 0
+                          ? 'Isochronic'
+                          : `${Math.round(profile.binauralFactor * 100)}% Binaural`}
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5">
+              {WAVE_ROUND_PRESETS.map((preset) => {
+                const active = probeState.roundId === preset.id;
+                return (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    onClick={() => void audio.selectProbeRound(preset.id)}
+                    className={`rounded-lg border px-2 py-1.5 text-left transition cursor-pointer ${
+                      active
+                        ? 'border-[#00FF9D]/60 bg-[#00FF9D]/14 text-[#E2E8F0]'
+                        : 'border-slate-400/16 bg-[#050711]/70 text-slate-300 hover:border-cyan-300/40'
+                    }`}
+                  >
+                    <div className="truncate text-[10px] font-semibold">{preset.label}</div>
+                    <div className="font-mono-tech text-[9px] text-slate-400 tabular-nums">
+                      {preset.baseCarrierHz} Hz · {preset.baseBeatHz} Hz · {preset.waveform}
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </>
+        )}
+      </HudCard>
+
+      {/* 2. Live Web Audio Studio (Oscilloscope + 7-Band FFT + Locked Synth Specs) */}
+      <HudCard accent={source !== 'OFF' ? 'cyan' : 'slate'}>
+        <div className="mb-2 flex flex-wrap items-start justify-between gap-2">
+          <div className="min-w-0">
+            <div className="flex items-center gap-1.5">
+              <AudioWaveform className="h-3.5 w-3.5 text-cyan-300" />
+              <h3 className="font-display text-[12px] font-bold tracking-wider text-[#E2E8F0]">
+                Live Web Audio Studio
+              </h3>
+            </div>
+            <p className="mt-0.5 text-[11px] leading-snug text-[#94A3B8]">
+              Real browser <span className="font-mono-tech text-slate-300">AnalyserNode</span> FFT
+              (2048 pts · {frame.sampleRate.toLocaleString()} Hz)
+            </p>
+          </div>
+          <span
+            className="shrink-0 whitespace-nowrap font-mono-tech text-[11px] font-bold"
+            style={{ color: statusColor }}
+          >
+            {statusLabel}
+          </span>
+        </div>
+
+        <div className="mb-2.5 flex flex-wrap items-center gap-1.5">
           <button
             type="button"
-            onClick={handleStop}
-            className="shrink-0 whitespace-nowrap ml-auto flex items-center gap-1 rounded-xl border border-[#FF0055]/45 bg-[#FF0055]/12 px-2.5 py-1.5 text-[11px] font-semibold text-[#FF0055] hover:bg-[#FF0055]/20 cursor-pointer"
+            disabled={!webAudioOk || !probeState}
+            onClick={() => void audio.startSynth()}
+            className={`shrink-0 whitespace-nowrap flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-[11px] font-semibold transition cursor-pointer disabled:opacity-40 ${
+              source === 'SYNTH'
+                ? 'border-cyan-300/60 bg-cyan-400/20 text-cyan-100'
+                : 'border-slate-400/20 bg-[#050711]/70 text-slate-200 hover:border-cyan-300/40'
+            }`}
           >
-            <Square className="h-3 w-3" />
-            Stop
+            <AudioWaveform className="h-3.5 w-3.5" />
+            Start Probe Synth
           </button>
-        )}
-      </div>
 
-      {/* Error banner if mic blocked or unsupported */}
-      {errorMsg && (
-        <div className="mb-2.5 rounded-xl border border-[#FFAA00]/40 bg-[#FFAA00]/10 px-2.5 py-2 text-[11px] text-[#FDE68A]">
-          {errorMsg}
-        </div>
-      )}
+          <button
+            type="button"
+            disabled={!webAudioOk || !micOk}
+            onClick={() => void audio.startMic()}
+            className={`shrink-0 whitespace-nowrap flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-[11px] font-semibold transition cursor-pointer disabled:opacity-40 ${
+              source === 'MIC'
+                ? 'border-[#00FF9D]/60 bg-[#00FF9D]/18 text-[#00FF9D]'
+                : 'border-slate-400/20 bg-[#050711]/70 text-slate-200 hover:border-[#00FF9D]/40'
+            }`}
+          >
+            <Mic className="h-3.5 w-3.5" />
+            Mic Input
+          </button>
 
-      {/* Synth Controls when active */}
-      {source === 'SYNTH' && (
-        <div className="mb-2.5 rounded-xl border border-cyan-300/20 bg-[#050711]/75 p-2.5 space-y-2">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex flex-wrap items-center gap-1">
-              {WAVEFORMS.map((w) => (
-                <button
-                  key={w}
-                  type="button"
-                  onClick={() => setSynthWave(w)}
-                  className={`rounded-lg border px-2 py-0.5 font-mono-tech text-[10px] uppercase cursor-pointer ${
-                    synthWave === w
-                      ? 'border-cyan-300/60 bg-cyan-400/20 text-cyan-200'
-                      : 'border-slate-500/20 text-slate-400 hover:text-slate-200'
-                  }`}
-                >
-                  {w}
-                </button>
-              ))}
-            </div>
+          <button
+            type="button"
+            disabled={!webAudioOk}
+            onClick={() => fileInputRef.current?.click()}
+            className={`shrink-0 whitespace-nowrap flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-[11px] font-semibold transition cursor-pointer disabled:opacity-40 ${
+              source === 'FILE'
+                ? 'border-violet-400/60 bg-violet-500/20 text-violet-100'
+                : 'border-slate-400/20 bg-[#050711]/70 text-slate-200 hover:border-violet-400/40'
+            }`}
+          >
+            <FileAudio className="h-3.5 w-3.5" />
+            Audio File
+          </button>
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept="audio/*"
+            className="hidden"
+            onChange={handleFileChange}
+          />
+
+          {source !== 'OFF' && (
             <button
               type="button"
-              onClick={() => setMonitorEnabled((v) => !v)}
+              onClick={audio.stop}
+              className="shrink-0 whitespace-nowrap ml-auto flex items-center gap-1 rounded-xl border border-[#FF0055]/45 bg-[#FF0055]/12 px-2.5 py-1.5 text-[11px] font-semibold text-[#FF0055] hover:bg-[#FF0055]/20 cursor-pointer"
+            >
+              <Square className="h-3 w-3" />
+              Stop
+            </button>
+          )}
+        </div>
+
+        {errorMsg && (
+          <div className="mb-2.5 rounded-xl border border-[#FFAA00]/40 bg-[#FFAA00]/10 px-2.5 py-2 text-[11px] text-[#FDE68A]">
+            {errorMsg}
+          </div>
+        )}
+
+        <div className="relative mb-2.5 overflow-hidden rounded-xl border border-slate-400/18 bg-[#050711]">
+          <canvas
+            ref={canvasRef}
+            className="block h-[156px] w-full"
+            aria-label="Live Web Audio waveform oscilloscope and log-frequency FFT spectrum"
+          />
+          {source === 'OFF' && (
+            <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
+              <span className="rounded-lg border border-slate-400/20 bg-[#050711]/85 px-2.5 py-1 font-mono-tech text-[10px] text-slate-300">
+                Click Start Probe Synth, Mic Input, or Audio File
+              </span>
+            </div>
+          )}
+        </div>
+
+        {/* 7-Band Audio FFT Bars */}
+        <div className="mb-2.5 grid grid-cols-7 gap-1 rounded-xl border border-[#1E293B] bg-[#050711]/75 p-2">
+          {frame.bands.map((b, i) => (
+            <div key={b.label} className="flex flex-col items-center gap-1">
+              <div className="relative flex h-12 w-full items-end justify-center rounded bg-[#0C1322] overflow-hidden">
+                <div
+                  className="w-3 rounded-t transition-all duration-75"
+                  style={{ height: `${Math.round(b.value * 100)}%`, backgroundColor: BAND_COLORS[i] }}
+                />
+                {b.peakHold > 0.02 && (
+                  <div
+                    className="absolute left-1/2 -translate-x-1/2 h-[2px] w-3.5 rounded-full bg-white/80"
+                    style={{ bottom: `${Math.min(96, Math.round(b.peakHold * 100))}%` }}
+                  />
+                )}
+              </div>
+              <span className="text-[9px] font-semibold text-slate-300">{b.label}</span>
+              <span className="font-mono-tech text-[8px] text-slate-400 tabular-nums">
+                {source === 'OFF' ? '--' : `${Math.round(b.db)}`}
+              </span>
+            </div>
+          ))}
+        </div>
+
+        {/* Live Telemetry Metric Strip */}
+        <div className="mb-2.5 grid grid-cols-3 sm:grid-cols-5 gap-1.5 text-center">
+          <div className="rounded-lg border border-[#1E293B] bg-[#050711]/70 px-1.5 py-1.5">
+            <div className="text-[9px] text-[#94A3B8]">RMS</div>
+            <div className="font-mono-tech text-[11px] font-bold text-cyan-200 tabular-nums">
+              {source === 'OFF' ? '--' : `${frame.rmsDb.toFixed(1)} dB`}
+            </div>
+          </div>
+          <div className="rounded-lg border border-[#1E293B] bg-[#050711]/70 px-1.5 py-1.5">
+            <div className="text-[9px] text-[#94A3B8]">Peak</div>
+            <div className={`font-mono-tech text-[11px] font-bold tabular-nums ${frame.clipping ? 'text-[#FF0055]' : 'text-[#00FF9D]'}`}>
+              {source === 'OFF' ? '--' : `${frame.peakDb.toFixed(1)} dB`}
+            </div>
+          </div>
+          <div className="rounded-lg border border-[#1E293B] bg-[#050711]/70 px-1.5 py-1.5">
+            <div className="text-[9px] text-[#94A3B8]">Peak Hz</div>
+            <div className="font-mono-tech text-[11px] font-bold text-[#FFAA00] tabular-nums">
+              {source === 'OFF' ? '--' : `${Math.round(frame.dominantHz)} Hz`}
+            </div>
+          </div>
+          <div className="rounded-lg border border-[#1E293B] bg-[#050711]/70 px-1.5 py-1.5">
+            <div className="text-[9px] text-[#94A3B8]">Centroid</div>
+            <div className="font-mono-tech text-[11px] font-bold text-violet-300 tabular-nums">
+              {source === 'OFF' ? '--' : `${Math.round(frame.centroidHz)} Hz`}
+            </div>
+          </div>
+          <div className="col-span-2 sm:col-span-1 rounded-lg border border-[#1E293B] bg-[#050711]/70 px-1.5 py-1.5">
+            <div className="text-[9px] text-[#94A3B8]">ZCR</div>
+            <div className="font-mono-tech text-[11px] font-bold text-slate-200 tabular-nums">
+              {source === 'OFF' ? '--' : `${frame.zcrPct.toFixed(1)}%`}
+            </div>
+          </div>
+        </div>
+
+        {/* Locked Synth Parameters + Bounded User Trim/Monitor */}
+        <div className="mb-2.5 rounded-xl border border-cyan-300/20 bg-[#050711]/75 p-2.5 space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="flex items-center gap-1.5 text-[10px] font-semibold text-slate-200">
+              <Lock className="h-3 w-3 text-[#00FF9D]" />
+              Synth Parameters Locked by Backend Probe
+            </span>
+            <button
+              type="button"
+              onClick={audio.toggleMonitor}
               className={`shrink-0 whitespace-nowrap flex items-center gap-1 rounded-lg border px-2 py-0.5 text-[10px] font-semibold cursor-pointer ${
                 monitorEnabled
                   ? 'border-[#00FF9D]/50 bg-[#00FF9D]/15 text-[#00FF9D]'
                   : 'border-slate-500/25 text-slate-300 hover:border-cyan-300/40'
               }`}
-              title="Toggle speaker output (telemetry always runs even when muted)"
             >
               {monitorEnabled ? <Volume2 className="h-3 w-3" /> : <VolumeX className="h-3 w-3" />}
               {monitorEnabled ? 'Audio On' : 'Muted'}
             </button>
           </div>
+
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 text-center font-mono-tech text-[10px]">
+            <div className="rounded-lg border border-slate-400/14 bg-[#0C1322] py-1.5">
+              <div className="text-[9px] text-slate-400">L / R Binaural</div>
+              <div className="font-bold text-cyan-200 tabular-nums">
+                {listening ? `${lockedLeftHz.toFixed(1)} / ${lockedRightHz.toFixed(1)}` : '--'}
+              </div>
+            </div>
+            <div className="rounded-lg border border-slate-400/14 bg-[#0C1322] py-1.5">
+              <div className="text-[9px] text-slate-400">Beat LFO (locked)</div>
+              <div className="font-bold text-violet-300 tabular-nums">
+                {probeState ? `${probeState.target.beatHz.toFixed(1)} Hz` : '--'}
+              </div>
+            </div>
+            <div className="rounded-lg border border-slate-400/14 bg-[#0C1322] py-1.5">
+              <div className="text-[9px] text-slate-400">LPF Cutoff / Q</div>
+              <div className="font-bold text-[#00FF9D] tabular-nums">
+                {listening ? `${Math.round(listening.filterCutoffHz)} Hz / ${listening.filterQ.toFixed(1)}` : '--'}
+              </div>
+            </div>
+            <div className="rounded-lg border border-slate-400/14 bg-[#0C1322] py-1.5">
+              <div className="text-[9px] text-slate-400">Waveform (locked)</div>
+              <div className="font-bold uppercase text-[#FFAA00]">
+                {probeState ? `${probeState.target.waveform} · ${lockedCarrier.toFixed(0)}Hz` : '--'}
+              </div>
+            </div>
+            <div className="rounded-lg border border-slate-400/14 bg-[#0C1322] py-1.5">
+              <div className="text-[9px] text-slate-400">Sub Anchor</div>
+              <div className="font-bold text-sky-300 tabular-nums">
+                {listening ? `${Math.round(listening.subAnchorGain * 100)}%` : '--'}
+              </div>
+            </div>
+            <div className="rounded-lg border border-slate-400/14 bg-[#0C1322] py-1.5">
+              <div className="text-[9px] text-slate-400">Shimmer Mix</div>
+              <div className="font-bold text-fuchsia-300 tabular-nums">
+                {listening ? `${Math.round(listening.shimmerMix * 100)}%` : '--'}
+              </div>
+            </div>
+            <div className="rounded-lg border border-slate-400/14 bg-[#0C1322] py-1.5">
+              <div className="text-[9px] text-slate-400">Width / Pan Hz</div>
+              <div className="font-bold text-cyan-100 tabular-nums">
+                {listening ? `${Math.round(listening.stereoWidth * 100)}% · ${listening.panRateHz.toFixed(2)}` : '--'}
+              </div>
+            </div>
+            <div className="rounded-lg border border-slate-400/14 bg-[#0C1322] py-1.5">
+              <div className="text-[9px] text-slate-400">Loudness Trim</div>
+              <div className="font-bold text-[#00FF9D] tabular-nums">
+                {listening ? `${listening.perceptualTrimDb.toFixed(1)} dB` : '--'}
+              </div>
+            </div>
+          </div>
+
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
             <div>
               <div className="flex items-center justify-between text-[10px] mb-1">
-                <span className="text-slate-400">Tone Frequency</span>
-                <span className="font-mono-tech text-cyan-200 tabular-nums">{synthFreq} Hz</span>
-              </div>
-              <input
-                type="range"
-                min={40}
-                max={4000}
-                step={1}
-                value={synthFreq}
-                onChange={(e) => setSynthFreq(Number(e.target.value))}
-                className="axiom-slider w-full"
-              />
-            </div>
-            <div>
-              <div className="flex items-center justify-between text-[10px] mb-1">
-                <span className="text-slate-400">Harmonic Overtone</span>
-                <span className="font-mono-tech text-slate-200 tabular-nums">
-                  {Math.round(harmonicMix * 100)}%
+                <span className="text-slate-400">
+                  Fine Trim (±{WAVE_PROBE_LOCK_BOUNDS.maxTrimOffsetHz} Hz max)
+                </span>
+                <span className="font-mono-tech text-cyan-200 tabular-nums">
+                  {trimOffsetHz >= 0 ? `+${trimOffsetHz.toFixed(1)}` : trimOffsetHz.toFixed(1)} Hz
                 </span>
               </div>
               <input
                 type="range"
-                min={0}
-                max={1}
-                step={0.01}
-                value={harmonicMix}
-                onChange={(e) => setHarmonicMix(Number(e.target.value))}
-                className="axiom-slider purple w-full"
+                min={-WAVE_PROBE_LOCK_BOUNDS.maxTrimOffsetHz}
+                max={WAVE_PROBE_LOCK_BOUNDS.maxTrimOffsetHz}
+                step={0.5}
+                value={trimOffsetHz}
+                onChange={(e) => audio.setTrimOffsetHz(Number(e.target.value))}
+                className="axiom-slider w-full"
               />
             </div>
-          </div>
-          {monitorEnabled && (
             <div>
               <div className="flex items-center justify-between text-[10px] mb-1">
                 <span className="text-slate-400">Monitor Gain</span>
@@ -490,160 +660,98 @@ export const AudioTelemetryPanel: React.FC<AudioTelemetryPanelProps> = ({ onStat
                 max={0.45}
                 step={0.01}
                 value={monitorGain}
-                onChange={(e) => setMonitorGain(Number(e.target.value))}
+                onChange={(e) => {
+                  const next = Number(e.target.value);
+                  audio.setMonitorGain(next);
+                  if (next > 0 && !monitorEnabled && source !== 'MIC') {
+                    audio.setMonitorEnabled(true);
+                  }
+                }}
                 className="axiom-slider green w-full"
               />
             </div>
-          )}
-        </div>
-      )}
-
-      {/* Local file controls when active */}
-      {source === 'FILE' && fileName && (
-        <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-violet-400/25 bg-[#050711]/75 px-2.5 py-2">
-          <div className="flex items-center gap-2 min-w-0">
-            <button
-              type="button"
-              onClick={handleToggleFilePlay}
-              className="shrink-0 flex items-center gap-1 rounded-lg border border-violet-400/40 bg-violet-500/15 px-2 py-1 text-[10px] font-semibold text-violet-200 cursor-pointer"
-            >
-              {filePlaying ? <Pause className="h-3 w-3" /> : <Play className="h-3 w-3" />}
-              {filePlaying ? 'Pause' : 'Play'}
-            </button>
-            <span className="truncate font-mono-tech text-[10px] text-slate-300">{fileName}</span>
           </div>
-          <button
-            type="button"
-            onClick={() => setMonitorEnabled((v) => !v)}
-            className={`shrink-0 whitespace-nowrap flex items-center gap-1 rounded-lg border px-2 py-1 text-[10px] font-semibold cursor-pointer ${
-              monitorEnabled
-                ? 'border-[#00FF9D]/50 bg-[#00FF9D]/15 text-[#00FF9D]'
-                : 'border-slate-500/25 text-slate-300'
-            }`}
-          >
-            {monitorEnabled ? <Volume2 className="h-3 w-3" /> : <VolumeX className="h-3 w-3" />}
-            {monitorEnabled ? 'Audio On' : 'Muted'}
-          </button>
+          <p className="text-[10px] text-slate-400">
+            Carrier, binaural split, warmth filter cutoff/Q, sub anchor, shimmer drift, harmonic level, and beat modulation are governed by the backend wave probe and cannot be freely overridden.
+          </p>
         </div>
-      )}
 
-      {/* Oscilloscope + FFT Log Spectrum Canvas */}
-      <div className="relative mb-2.5 overflow-hidden rounded-xl border border-slate-400/18 bg-[#050711]">
-        <canvas
-          ref={canvasRef}
-          className="block h-[118px] w-full"
-          aria-label="Live Web Audio waveform oscilloscope and log-frequency FFT spectrum"
-        />
-        {source === 'OFF' && (
-          <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
-            <span className="rounded-lg border border-slate-400/20 bg-[#050711]/85 px-2.5 py-1 font-mono-tech text-[10px] text-slate-300">
-              Select Test Synth, Mic Input, or Audio File to stream live telemetry
-            </span>
+        {source === 'FILE' && fileName && (
+          <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-violet-400/25 bg-[#050711]/75 px-2.5 py-2">
+            <div className="flex items-center gap-2 min-w-0">
+              <button
+                type="button"
+                onClick={() => void audio.toggleFilePlay()}
+                className="shrink-0 flex items-center gap-1 rounded-lg border border-violet-400/40 bg-violet-500/15 px-2 py-1 text-[10px] font-semibold text-violet-200 cursor-pointer"
+              >
+                {filePlaying ? <Pause className="h-3 w-3" /> : <Play className="h-3 w-3" />}
+                {filePlaying ? 'Pause' : 'Play'}
+              </button>
+              <span className="truncate font-mono-tech text-[10px] text-slate-300">{fileName}</span>
+            </div>
+            <span className="font-mono-tech text-[9px] text-slate-400">Loop active</span>
           </div>
         )}
-      </div>
 
-      {/* 7-Band Real Audio FFT Bars with Peak Hold */}
-      <div className="mb-2.5 grid grid-cols-7 gap-1 rounded-xl border border-[#1E293B] bg-[#050711]/75 p-2">
-        {frame.bands.map((b, i) => (
-          <div key={b.label} className="flex flex-col items-center gap-1">
-            <div className="relative flex h-12 w-full items-end justify-center rounded bg-[#0C1322] overflow-hidden">
-              <div
-                className="w-2.5 rounded-t transition-all duration-75"
-                style={{
-                  height: `${Math.round(b.value * 100)}%`,
-                  backgroundColor: BAND_COLORS[i],
-                }}
-              />
-              {b.peakHold > 0.02 && (
-                <div
-                  className="absolute left-1/2 -translate-x-1/2 h-[2px] w-3 rounded-full bg-white/80"
-                  style={{ bottom: `${Math.min(96, Math.round(b.peakHold * 100))}%` }}
-                />
-              )}
-            </div>
-            <span className="text-[9px] font-semibold text-slate-300">{b.label}</span>
-            <span className="font-mono-tech text-[8px] text-slate-400 tabular-nums">
-              {source === 'OFF' ? '--' : `${Math.round(b.db)}`}
-            </span>
-          </div>
-        ))}
-      </div>
-
-      {/* Core Metric Strip */}
-      <div className="mb-2.5 grid grid-cols-3 sm:grid-cols-5 gap-1.5 text-center">
-        <div className="rounded-lg border border-[#1E293B] bg-[#050711]/70 px-1.5 py-1.5">
-          <div className="text-[9px] text-[#94A3B8]">RMS</div>
-          <div className="font-mono-tech text-[11px] font-bold text-cyan-200 tabular-nums">
-            {source === 'OFF' ? '--' : `${frame.rmsDb.toFixed(1)} dB`}
-          </div>
-        </div>
-        <div className="rounded-lg border border-[#1E293B] bg-[#050711]/70 px-1.5 py-1.5">
-          <div className="text-[9px] text-[#94A3B8]">Peak</div>
-          <div
-            className={`font-mono-tech text-[11px] font-bold tabular-nums ${
-              frame.clipping ? 'text-[#FF0055]' : 'text-[#00FF9D]'
-            }`}
-          >
-            {source === 'OFF' ? '--' : `${frame.peakDb.toFixed(1)} dB`}
-          </div>
-        </div>
-        <div className="rounded-lg border border-[#1E293B] bg-[#050711]/70 px-1.5 py-1.5">
-          <div className="text-[9px] text-[#94A3B8]">Peak Hz</div>
-          <div className="font-mono-tech text-[11px] font-bold text-[#FFAA00] tabular-nums">
-            {source === 'OFF' ? '--' : `${Math.round(frame.dominantHz)} Hz`}
-          </div>
-        </div>
-        <div className="rounded-lg border border-[#1E293B] bg-[#050711]/70 px-1.5 py-1.5">
-          <div className="text-[9px] text-[#94A3B8]">Centroid</div>
-          <div className="font-mono-tech text-[11px] font-bold text-violet-300 tabular-nums">
-            {source === 'OFF' ? '--' : `${Math.round(frame.centroidHz)} Hz`}
-          </div>
-        </div>
-        <div className="col-span-2 sm:col-span-1 rounded-lg border border-[#1E293B] bg-[#050711]/70 px-1.5 py-1.5">
-          <div className="text-[9px] text-[#94A3B8]">ZCR</div>
-          <div className="font-mono-tech text-[11px] font-bold text-slate-200 tabular-nums">
-            {source === 'OFF' ? '--' : `${frame.zcrPct.toFixed(1)}%`}
-          </div>
-        </div>
-      </div>
-
-      {/* Snapshot Export Bar */}
-      <div className="flex flex-wrap items-center justify-between gap-2 text-[10px]">
-        <span className="font-mono-tech text-slate-400 tabular-nums">
-          Buffered: {sampleCount}/{MAX_HISTORY_SAMPLES} frames
-          {source === 'MIC' && ' · Monitor auto-muted to prevent feedback'}
-        </span>
-        <div className="flex items-center gap-1.5">
-          {sampleCount > 0 && (
+        <div className="flex flex-wrap items-center justify-between gap-2 text-[10px]">
+          <span className="font-mono-tech text-slate-400 tabular-nums">
+            Buffered: {sampleCount}/{MAX_AUDIO_HISTORY_SAMPLES} frames
+          </span>
+          <div className="flex items-center gap-1.5">
+            {sampleCount > 0 && (
+              <button
+                type="button"
+                onClick={audio.clearLog}
+                className="rounded-lg border border-slate-500/25 px-2 py-1 text-slate-300 hover:border-slate-300/40 cursor-pointer"
+              >
+                Clear
+              </button>
+            )}
             <button
               type="button"
-              onClick={handleClearLog}
-              className="rounded-lg border border-slate-500/25 px-2 py-1 text-slate-300 hover:border-slate-300/40 cursor-pointer"
+              disabled={source === 'OFF' && sampleCount === 0}
+              onClick={audio.exportCsv}
+              className="shrink-0 whitespace-nowrap flex items-center gap-1 rounded-lg border border-cyan-300/35 bg-cyan-400/12 px-2 py-1 font-semibold text-cyan-200 hover:bg-cyan-400/20 disabled:opacity-40 cursor-pointer"
             >
-              Clear
+              <Download className="h-3 w-3" />
+              CSV
             </button>
-          )}
-          <button
-            type="button"
-            disabled={source === 'OFF' && sampleCount === 0}
-            onClick={handleExportCsv}
-            className="shrink-0 whitespace-nowrap flex items-center gap-1 rounded-lg border border-cyan-300/35 bg-cyan-400/12 px-2 py-1 font-semibold text-cyan-200 hover:bg-cyan-400/20 disabled:opacity-40 cursor-pointer"
-          >
-            <Download className="h-3 w-3" />
-            CSV
-          </button>
-          <button
-            type="button"
-            disabled={source === 'OFF' && sampleCount === 0}
-            onClick={handleExportJson}
-            className="shrink-0 whitespace-nowrap flex items-center gap-1 rounded-lg border border-[#00FF9D]/35 bg-[#00FF9D]/12 px-2 py-1 font-semibold text-[#00FF9D] hover:bg-[#00FF9D]/20 disabled:opacity-40 cursor-pointer"
-          >
-            <Download className="h-3 w-3" />
-            JSON
-          </button>
+            <button
+              type="button"
+              disabled={source === 'OFF' && sampleCount === 0}
+              onClick={audio.exportJson}
+              className="shrink-0 whitespace-nowrap flex items-center gap-1 rounded-lg border border-[#00FF9D]/35 bg-[#00FF9D]/12 px-2 py-1 font-semibold text-[#00FF9D] hover:bg-[#00FF9D]/20 disabled:opacity-40 cursor-pointer"
+            >
+              <Download className="h-3 w-3" />
+              JSON
+            </button>
+          </div>
         </div>
-      </div>
-    </HudCard>
+      </HudCard>
+
+      {/* 3. Recent Backend-Sealed Wave Rounds */}
+      {probeState && probeState.history.length > 0 && (
+        <HudCard accent="slate">
+          <h4 className="mb-2 font-display text-[11px] font-bold tracking-wider text-[#E2E8F0]">
+            Async Wave-Round History (Server-Sealed)
+          </h4>
+          <div className="max-h-36 divide-y divide-slate-400/10 overflow-y-auto font-mono-tech text-[10px]">
+            {probeState.history.slice(0, 8).map((entry, idx) => (
+              <div
+                key={`${entry.cycleIndex}-${entry.roundIndex}-${entry.digestSha256}-${entry.timestampIso}-${idx}`}
+                className="flex items-center justify-between gap-2 py-1 text-slate-300"
+              >
+                <span className="truncate">
+                  C{entry.cycleIndex}·R{entry.roundIndex + 1} {entry.roundLabel}
+                </span>
+                <span className="shrink-0 text-slate-400 tabular-nums">
+                  {Math.round(entry.crystallizationPct)}% · {getListeningProfileSpec(entry.listeningProfile).label} · {entry.carrierHz.toFixed(1)}/{entry.beatHz.toFixed(1)}Hz · {entry.digestSha256.slice(0, 8)}
+                </span>
+              </div>
+            ))}
+          </div>
+        </HudCard>
+      )}
+    </div>
   );
 };

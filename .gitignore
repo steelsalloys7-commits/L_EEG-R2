@@ -16,5 +16,13 @@
 local.properties
 .env
 debug.keystore
+*.jks
+*.keystore
+*.apk
+*.aab
 SHA256SUMS.manifest
 .odm_runtime/
+node_modules/
+dist/
+app/build/
+ci-logs/

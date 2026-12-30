@@ -1,0 +1,470 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  clampTrimOffsetHz,
+  type ListeningProfileId,
+  type WaveProbeSnapshot,
+  type WaveRoundId,
+} from '../../shared/waveProbeContract';
+import {
+  AudioSourceMode,
+  AudioTelemetryEngine,
+  AudioTelemetryFrame,
+  AudioTelemetrySnapshot,
+  createAudioTelemetryEngine,
+  downloadAudioTelemetryCsv,
+  downloadAudioTelemetryJson,
+  EMPTY_TELEMETRY_FRAME,
+  frameToSnapshot,
+  isMicCaptureSupported,
+  isWebAudioSupported,
+} from '../services/audioTelemetryService';
+
+export const MAX_AUDIO_HISTORY_SAMPLES = 180;
+
+export type ProbeConnectionStatus = 'CONNECTING' | 'LIVE' | 'OFFLINE';
+
+type FrameListener = (frame: AudioTelemetryFrame) => void;
+
+export interface AudioTelemetryController {
+  source: AudioSourceMode;
+  frame: AudioTelemetryFrame;
+  errorMsg: string | null;
+  sampleCount: number;
+  // Backend Wave-Round Probe (authoritative synth clock)
+  probeStatus: ProbeConnectionStatus;
+  probeState: WaveProbeSnapshot | null;
+  probeError: string | null;
+  trimOffsetHz: number; // clamped strictly to [-8, +8] Hz
+  // User-permitted monitor & micro-trim controls
+  monitorEnabled: boolean;
+  monitorGain: number;
+  fileName: string | null;
+  filePlaying: boolean;
+  webAudioOk: boolean;
+  micOk: boolean;
+  setTrimOffsetHz: (hz: number) => void;
+  setMonitorEnabled: (enabled: boolean) => void;
+  toggleMonitor: () => void;
+  setMonitorGain: (gain: number) => void;
+  startSynth: () => Promise<void>;
+  startMic: () => Promise<void>;
+  startFile: (file: File) => Promise<void>;
+  toggleFilePlay: () => Promise<void>;
+  stop: () => void;
+  advanceProbeRound: () => Promise<void>;
+  selectProbeRound: (roundId: WaveRoundId) => Promise<void>;
+  toggleProbeRunning: () => Promise<void>;
+  setListeningProfile: (profileId: ListeningProfileId) => Promise<void>;
+  toggleAutonomousSync: () => Promise<void>;
+  clearError: () => void;
+  clearLog: () => void;
+  exportCsv: () => void;
+  exportJson: () => void;
+  subscribeFrame: (listener: FrameListener) => () => void;
+}
+
+/**
+ * Single shared Web Audio telemetry controller interconnected directly with the Express
+ * async Wave-Round Probe (/api/wave-probe/stream SSE + /api/wave-probe/state + /cycle).
+ *
+ * Synth frequency, waveform, harmonic mix, and beat modulation are locked to the backend
+ * probe — users cannot freely override them, only apply bounded micro-trim (+/-8 Hz),
+ * switch/advance server-defined wave rounds, or control monitor mute/volume.
+ */
+export function useAudioTelemetry(): AudioTelemetryController {
+  const engineRef = useRef<AudioTelemetryEngine | null>(null);
+  const rafRef = useRef<number | null>(null);
+  const lastUiPushRef = useRef<number>(0);
+  const lastHistoryPushRef = useRef<number>(0);
+  const historyRef = useRef<AudioTelemetrySnapshot[]>([]);
+  const listenersRef = useRef<Set<FrameListener>>(new Set());
+
+  const [source, setSource] = useState<AudioSourceMode>('OFF');
+  const [frame, setFrame] = useState<AudioTelemetryFrame>(EMPTY_TELEMETRY_FRAME);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [sampleCount, setSampleCount] = useState<number>(0);
+
+  // Backend Wave-Round Probe live state
+  const [probeStatus, setProbeStatus] = useState<ProbeConnectionStatus>('CONNECTING');
+  const [probeState, setProbeState] = useState<WaveProbeSnapshot | null>(null);
+  const [probeError, setProbeError] = useState<string | null>(null);
+
+  // Strictly bounded user trim + monitor state (synth starts silently muted)
+  const [trimOffsetHz, setTrimOffsetHzState] = useState<number>(0);
+  const [monitorEnabled, setMonitorEnabled] = useState<boolean>(false);
+  const [monitorGain, setMonitorGain] = useState<number>(0.12);
+
+  // File state
+  const [fileName, setFileName] = useState<string | null>(null);
+  const [filePlaying, setFilePlaying] = useState<boolean>(false);
+
+  const webAudioOk = isWebAudioSupported();
+  const micOk = isMicCaptureSupported();
+
+  // Keep latest values accessible inside SSE handler without tearing down EventSource
+  const sourceRef = useRef<AudioSourceMode>('OFF');
+  const trimRef = useRef<number>(0);
+  const monitorEnabledRef = useRef<boolean>(false);
+  const monitorGainRef = useRef<number>(0.12);
+
+  sourceRef.current = source;
+  trimRef.current = trimOffsetHz;
+  monitorEnabledRef.current = monitorEnabled;
+  monitorGainRef.current = monitorGain;
+
+  const setTrimOffsetHz = useCallback((hz: number) => {
+    setTrimOffsetHzState(clampTrimOffsetHz(hz));
+  }, []);
+
+  // Create Web Audio engine once & dispose cleanly on app unmount
+  useEffect(() => {
+    const engine = createAudioTelemetryEngine(2048);
+    engineRef.current = engine;
+    return () => {
+      if (rafRef.current !== null) cancelAnimationFrame(rafRef.current);
+      engine.dispose();
+      engineRef.current = null;
+    };
+  }, []);
+
+  // Subscribe asynchronously to backend Wave-Round Probe via SSE (+ bootstrap fetch)
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    let disposed = false;
+    let es: EventSource | null = null;
+    let reconnectTimer: number | null = null;
+
+    const applySnapshot = (snap: WaveProbeSnapshot) => {
+      if (disposed) return;
+      setProbeState(snap);
+      setProbeStatus('LIVE');
+      setProbeError(null);
+      if (sourceRef.current === 'SYNTH' && engineRef.current) {
+        engineRef.current.applyProbeTarget({
+          target: snap.target,
+          trimOffsetHz: trimRef.current,
+          monitorEnabled: monitorEnabledRef.current,
+          monitorGain: monitorGainRef.current,
+        });
+      }
+    };
+
+    const connect = () => {
+      if (disposed) return;
+      setProbeStatus((prev) => (prev === 'LIVE' ? 'LIVE' : 'CONNECTING'));
+
+      fetch('/api/wave-probe/state', { cache: 'no-store' })
+        .then(async (res) => {
+          if (!res.ok) throw new Error(`HTTP ${res.status}`);
+          return (await res.json()) as WaveProbeSnapshot;
+        })
+        .then(applySnapshot)
+        .catch(() => {
+          if (!disposed) {
+            setProbeStatus('OFFLINE');
+            setProbeError('Backend wave probe unreachable (/api/wave-probe/state).');
+          }
+        });
+
+      try {
+        es = new EventSource('/api/wave-probe/stream');
+        es.addEventListener('wave_round', (ev) => {
+          try {
+            const snap = JSON.parse((ev as MessageEvent<string>).data) as WaveProbeSnapshot;
+            applySnapshot(snap);
+          } catch {
+            // Ignore malformed SSE tick
+          }
+        });
+        es.onerror = () => {
+          if (disposed) return;
+          setProbeStatus('OFFLINE');
+          setProbeError('Backend wave probe SSE stream disconnected — retrying…');
+          es?.close();
+          es = null;
+          if (reconnectTimer !== null) window.clearTimeout(reconnectTimer);
+          reconnectTimer = window.setTimeout(connect, 2500);
+        };
+      } catch {
+        setProbeStatus('OFFLINE');
+        setProbeError('SSE unavailable in this browser context.');
+      }
+    };
+
+    connect();
+
+    return () => {
+      disposed = true;
+      es?.close();
+      if (reconnectTimer !== null) window.clearTimeout(reconnectTimer);
+    };
+  }, []);
+
+  // Re-apply bounded micro-trim & monitor settings immediately when user adjusts them
+  useEffect(() => {
+    if (source === 'SYNTH' && probeState && engineRef.current) {
+      engineRef.current.applyProbeTarget({
+        target: probeState.target,
+        trimOffsetHz,
+        monitorEnabled,
+        monitorGain,
+      });
+    }
+  }, [source, probeState, trimOffsetHz, monitorEnabled, monitorGain]);
+
+  // Push monitor changes for local audio file playback (mic stays auto-muted)
+  useEffect(() => {
+    if (source === 'FILE' && engineRef.current) {
+      engineRef.current.setMonitor(monitorEnabled, monitorGain);
+    }
+  }, [source, monitorEnabled, monitorGain]);
+
+  const subscribeFrame = useCallback((listener: FrameListener) => {
+    listenersRef.current.add(listener);
+    if (engineRef.current) {
+      listener(engineRef.current.sample());
+    }
+    return () => {
+      listenersRef.current.delete(listener);
+    };
+  }, []);
+
+  // Single 60 FPS sampler feeding canvas/meter subscribers + throttled (~12 Hz) React UI state
+  useEffect(() => {
+    if (source === 'OFF') {
+      listenersRef.current.forEach((fn) => fn(EMPTY_TELEMETRY_FRAME));
+      return;
+    }
+
+    const tick = (now: number) => {
+      const engine = engineRef.current;
+      if (!engine) return;
+      const next = engine.sample();
+
+      listenersRef.current.forEach((fn) => fn(next));
+
+      if (now - lastUiPushRef.current >= 85) {
+        lastUiPushRef.current = now;
+        setFrame(next);
+        if (next.source === 'FILE') {
+          setFilePlaying(engine.getFileState().playing);
+        }
+      }
+
+      if (next.active && now - lastHistoryPushRef.current >= 250) {
+        lastHistoryPushRef.current = now;
+        historyRef.current.push(frameToSnapshot(next));
+        if (historyRef.current.length > MAX_AUDIO_HISTORY_SAMPLES) {
+          historyRef.current.shift();
+        }
+        setSampleCount(historyRef.current.length);
+      }
+
+      rafRef.current = requestAnimationFrame(tick);
+    };
+
+    rafRef.current = requestAnimationFrame(tick);
+    return () => {
+      if (rafRef.current !== null) {
+        cancelAnimationFrame(rafRef.current);
+        rafRef.current = null;
+      }
+    };
+  }, [source]);
+
+  const startSynth = useCallback(async () => {
+    setErrorMsg(null);
+    if (!engineRef.current) return;
+
+    // Fetch authoritative target strictly from backend before starting locked synth oscillators
+    let activeSnap = probeState;
+    if (!activeSnap) {
+      try {
+        const res = await fetch('/api/wave-probe/state', { cache: 'no-store' });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        activeSnap = (await res.json()) as WaveProbeSnapshot;
+        setProbeState(activeSnap);
+        setProbeStatus('LIVE');
+        setProbeError(null);
+      } catch {
+        setProbeStatus('OFFLINE');
+        setErrorMsg('Cannot start locked Synth: backend wave probe (/api/wave-probe/state) is offline.');
+        return;
+      }
+    }
+
+    try {
+      await engineRef.current.startSynth({
+        target: activeSnap.target,
+        trimOffsetHz,
+        monitorEnabled,
+        monitorGain,
+      });
+      setSource('SYNTH');
+      setFileName(null);
+      setFilePlaying(false);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to start backend-locked Synth.');
+    }
+  }, [probeState, trimOffsetHz, monitorEnabled, monitorGain]);
+
+  const postProbeCycle = useCallback(async (body: Record<string, string>) => {
+    setProbeError(null);
+    try {
+      const res = await fetch('/api/wave-probe/cycle', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+      if (!res.ok) {
+        const errJson = (await res.json().catch(() => ({}))) as { error?: string };
+        throw new Error(errJson.error || `HTTP ${res.status}`);
+      }
+      const next = (await res.json()) as WaveProbeSnapshot;
+      setProbeState(next);
+      setProbeStatus('LIVE');
+      if (sourceRef.current === 'SYNTH' && engineRef.current) {
+        engineRef.current.applyProbeTarget({
+          target: next.target,
+          trimOffsetHz: trimRef.current,
+          monitorEnabled: monitorEnabledRef.current,
+          monitorGain: monitorGainRef.current,
+        });
+      }
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Wave probe request failed.';
+      setProbeError(message);
+    }
+  }, []);
+
+  const advanceProbeRound = useCallback(
+    () => postProbeCycle({ action: 'advance' }),
+    [postProbeCycle]
+  );
+
+  const selectProbeRound = useCallback(
+    (roundId: WaveRoundId) => postProbeCycle({ action: 'select', roundId }),
+    [postProbeCycle]
+  );
+
+  const toggleProbeRunning = useCallback(
+    () => postProbeCycle({ action: 'toggle_running' }),
+    [postProbeCycle]
+  );
+
+  const setListeningProfile = useCallback(
+    (profileId: ListeningProfileId) =>
+      postProbeCycle({ action: 'set_listening_profile', listeningProfile: profileId }),
+    [postProbeCycle]
+  );
+
+  const toggleAutonomousSync = useCallback(
+    () => postProbeCycle({ action: 'toggle_autonomous' }),
+    [postProbeCycle]
+  );
+
+  const startMic = useCallback(async () => {
+    setErrorMsg(null);
+    if (!engineRef.current) return;
+    try {
+      await engineRef.current.startMic();
+      setSource('MIC');
+      setFileName(null);
+      setFilePlaying(false);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to access microphone.');
+    }
+  }, []);
+
+  const startFile = useCallback(
+    async (file: File) => {
+      if (!engineRef.current) return;
+      setErrorMsg(null);
+      try {
+        const info = await engineRef.current.startFile(file, monitorEnabled, monitorGain);
+        setSource('FILE');
+        setFileName(info.name);
+        setFilePlaying(true);
+      } catch (err) {
+        setErrorMsg(err instanceof Error ? err.message : 'Unable to decode selected audio file.');
+      }
+    },
+    [monitorEnabled, monitorGain]
+  );
+
+  const toggleFilePlay = useCallback(async () => {
+    if (!engineRef.current || source !== 'FILE') return;
+    try {
+      const playing = await engineRef.current.toggleFilePlayback();
+      setFilePlaying(playing);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Playback interrupted.');
+    }
+  }, [source]);
+
+  const stop = useCallback(() => {
+    engineRef.current?.stop();
+    setSource('OFF');
+    setFrame(EMPTY_TELEMETRY_FRAME);
+    setFileName(null);
+    setFilePlaying(false);
+    setErrorMsg(null);
+  }, []);
+
+  const toggleMonitor = useCallback(() => {
+    setMonitorEnabled((prev) => !prev);
+  }, []);
+
+  const clearError = useCallback(() => setErrorMsg(null), []);
+
+  const clearLog = useCallback(() => {
+    historyRef.current = [];
+    setSampleCount(0);
+  }, []);
+
+  const exportCsv = useCallback(() => {
+    const payload = historyRef.current.length > 0 ? historyRef.current : [frameToSnapshot(frame)];
+    downloadAudioTelemetryCsv(payload);
+  }, [frame]);
+
+  const exportJson = useCallback(() => {
+    const payload = historyRef.current.length > 0 ? historyRef.current : [frameToSnapshot(frame)];
+    downloadAudioTelemetryJson(payload);
+  }, [frame]);
+
+  return {
+    source,
+    frame,
+    errorMsg,
+    sampleCount,
+    probeStatus,
+    probeState,
+    probeError,
+    trimOffsetHz,
+    monitorEnabled,
+    monitorGain,
+    fileName,
+    filePlaying,
+    webAudioOk,
+    micOk,
+    setTrimOffsetHz,
+    setMonitorEnabled,
+    toggleMonitor,
+    setMonitorGain,
+    startSynth,
+    startMic,
+    startFile,
+    toggleFilePlay,
+    stop,
+    advanceProbeRound,
+    selectProbeRound,
+    toggleProbeRunning,
+    setListeningProfile,
+    toggleAutonomousSync,
+    clearError,
+    clearLog,
+    exportCsv,
+    exportJson,
+    subscribeFrame,
+  };
+}

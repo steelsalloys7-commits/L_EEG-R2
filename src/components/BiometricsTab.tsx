@@ -1,6 +1,8 @@
 import React, { useState } from 'react';
-import { Activity, Search, Zap } from 'lucide-react';
+import { Activity, Lock, Search, Zap } from 'lucide-react';
+import { WAVE_BAND_META, type WaveProbeSnapshot } from '../../shared/waveProbeContract';
 import { AxiomState } from '../hooks/useAxiomEngine';
+import { ProbeConnectionStatus } from '../hooks/useAudioTelemetry';
 import { AS_CORE_PROFILES, RgbChannelAxis } from '../services/asCoreService';
 import { DEFAULT_HINT_SYMBOL, RETRO_HUNT_SYMBOL, lookupPressureHint } from '../services/pressureChecks';
 import {
@@ -15,6 +17,9 @@ import { HudCard, SectionHeader, SliderRow, Sparkline } from './HudPrimitives';
 
 interface BiometricsTabProps {
   state: AxiomState;
+  probeState?: WaveProbeSnapshot | null;
+  probeStatus?: ProbeConnectionStatus;
+  onOpenAudioTab?: () => void;
   onUpdateField: <K extends keyof AxiomState>(key: K, value: AxiomState[K]) => void;
   onUpdateEegBand: (band: keyof EegBandState, val: number) => void;
   onApplyPreset: (preset: 'DEEP_FOCUS' | 'CREATIVE' | 'CALM_TRUTH' | 'HIGH_STRESS') => void;
@@ -23,6 +28,9 @@ interface BiometricsTabProps {
 
 export const BiometricsTab: React.FC<BiometricsTabProps> = ({
   state,
+  probeState,
+  probeStatus,
+  onOpenAudioTab,
   onUpdateField,
   onUpdateEegBand,
   onApplyPreset,
@@ -35,8 +43,60 @@ export const BiometricsTab: React.FC<BiometricsTabProps> = ({
   const tunnel = AS_IF_TUNNEL_STATES[state.asIfTunnelState];
   const orderedCount = state.osaMatrix.filter((c) => c.isOrdered).length;
 
+  const syncBandsToProbe = () => {
+    if (!probeState) return;
+    onUpdateEegBand('delta', Number(Math.min(1, probeState.weights.delta * 1.65).toFixed(2)));
+    onUpdateEegBand('theta', Number(Math.min(1, probeState.weights.theta * 1.65).toFixed(2)));
+    onUpdateEegBand('alpha', Number(Math.min(1, probeState.weights.alpha * 1.65).toFixed(2)));
+    onUpdateEegBand('beta', Number(Math.min(1, probeState.weights.beta * 1.65).toFixed(2)));
+    onUpdateEegBand('gamma', Number(Math.min(1, probeState.weights.gamma * 1.65).toFixed(2)));
+  };
+
   return (
     <div className="space-y-3 p-3 pb-6">
+      {/* Backend Wave-Round Probe Cross-Link */}
+      {probeState && (
+        <HudCard accent={probeStatus === 'LIVE' ? 'green' : 'amber'} className="py-2.5">
+          <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5 min-w-0">
+              <Lock className="h-3.5 w-3.5 shrink-0 text-[#00FF9D]" />
+              <span className="truncate font-display text-[11px] font-bold tracking-wider text-[#E2E8F0]">
+                Backend Wave Probe · {probeState.roundLabel}
+              </span>
+            </div>
+            <span className="shrink-0 font-mono-tech text-[10px] text-cyan-200 tabular-nums">
+              {probeState.target.carrierHz.toFixed(1)} Hz / {probeState.target.beatHz.toFixed(1)} Hz
+            </span>
+          </div>
+          <div className="mb-2 flex flex-wrap items-center gap-x-2.5 gap-y-0.5 font-mono-tech text-[10px] text-slate-300 tabular-nums">
+            {WAVE_BAND_META.map((b) => (
+              <span key={b.key}>
+                <span style={{ color: b.color }}>{b.key[0].toUpperCase()}</span>{' '}
+                {Math.round(probeState.weights[b.key] * 100)}%
+              </span>
+            ))}
+          </div>
+          <div className="flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              onClick={syncBandsToProbe}
+              className="shrink-0 whitespace-nowrap rounded-lg border border-[#00FF9D]/45 bg-[#00FF9D]/14 px-2.5 py-1 text-[10px] font-semibold text-[#00FF9D] hover:bg-[#00FF9D]/22 cursor-pointer"
+            >
+              Sync EEG Bands to Probe
+            </button>
+            {onOpenAudioTab && (
+              <button
+                type="button"
+                onClick={onOpenAudioTab}
+                className="shrink-0 whitespace-nowrap rounded-lg border border-slate-400/20 px-2.5 py-1 text-[10px] text-slate-300 hover:border-cyan-300/40 hover:text-cyan-200 cursor-pointer"
+              >
+                Open Audio Studio
+              </button>
+            )}
+          </div>
+        </HudCard>
+      )}
+
       {/* as[core] Real-Time RGB Stream */}
       <HudCard accent="cyan">
         <SectionHeader

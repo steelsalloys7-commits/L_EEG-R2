@@ -1,6 +1,7 @@
 import React from 'react';
 import {
   Activity,
+  AudioWaveform,
   Compass,
   Pause,
   Play,
@@ -16,7 +17,6 @@ import { ODM_ALLOWLIST_COMMANDS, ODM_DOMAINS, SONIC_SWAP_MODES } from '../servic
 import { SCREEN_FILTER_MODES, SHADER_PRESETS, ShaderPresetKey } from '../types/axiom';
 import { HudCard, SectionHeader, SliderRow, Sparkline } from './HudPrimitives';
 import { SubThresholdLatticeCanvas } from './SubThresholdLatticeCanvas';
-import { AudioTelemetryPanel } from './AudioTelemetryPanel';
 
 interface TunnelTabProps {
   state: AxiomState;
@@ -33,6 +33,7 @@ interface TunnelTabProps {
   onCycleSonicSwap: () => void;
   onToggleAtlasFlag: (flag: 'rgbKnowable' | 'frqKnowable' | 'atlasLostPath' | 'orIfLieDetected' | 'odmGateOn') => void;
   onSelectCenterLine: (code: string) => void;
+  onOpenAudioTab: () => void;
 }
 
 export const TunnelTab: React.FC<TunnelTabProps> = ({
@@ -50,6 +51,7 @@ export const TunnelTab: React.FC<TunnelTabProps> = ({
   onCycleSonicSwap,
   onToggleAtlasFlag,
   onSelectCenterLine,
+  onOpenAudioTab,
 }) => {
   const integrityPct = Math.round((1 - state.perturbation) * 100);
   const atlas = state.atlasOdmState;
@@ -381,8 +383,24 @@ export const TunnelTab: React.FC<TunnelTabProps> = ({
         </div>
       </HudCard>
 
-      {/* Live Web Audio API Telemetry */}
-      <AudioTelemetryPanel />
+      {/* Live Audio Shortcut (controls now persistent above all tabs + dedicated Audio tab) */}
+      <HudCard accent="cyan" className="py-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2 min-w-0">
+            <AudioWaveform className="h-3.5 w-3.5 shrink-0 text-cyan-300" />
+            <span className="text-[11px] text-slate-200 truncate">
+              Live Web Audio controls are pinned above every tab
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={onOpenAudioTab}
+            className="shrink-0 whitespace-nowrap rounded-lg border border-cyan-300/40 bg-cyan-400/12 px-2.5 py-1 text-[10px] font-semibold text-cyan-200 hover:bg-cyan-400/20 cursor-pointer"
+          >
+            Open Audio Tab
+          </button>
+        </div>
+      </HudCard>
 
       {/* Atlas Knowability & Center File-Line Spine */}
       <HudCard accent={atlas.asAtlasRedActive ? 'pink' : 'cyan'}>

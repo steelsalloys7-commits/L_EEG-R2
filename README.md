@@ -50,7 +50,7 @@ If `gradle/wrapper/gradle-wrapper.jar` is not yet generated locally, `gradlew` a
 
 ## GitHub Actions Workflows
 
-- `.github/workflows/android.yml` — Pinned Actions (`checkout@v4`, `setup-java@v4`, `setup-android@v3`, `setup-gradle@v4`, `upload-artifact@v4`, `android-emulator-runner@v2.38.0`); builds `:app`, runs unit tests, seals & verifies real APK `SHA256SUMS`, and runs an emulator matrix on **API 30** and **API 36**.
+- `.github/workflows/android.yml` — Pinned Actions (`checkout@v4`, `setup-java@v4`, `setup-android@v3`, `setup-gradle@v4`, `upload-artifact@v4`, `download-artifact@v4`, `android-emulator-runner@v2.38.0`); builds `:app` debug & optional signed/unsigned release APKs across `offline`/`lan`/`online` flavors with AGP `8.9.1` + Gradle `8.11.1`, runs unit tests & Android Lint, seals & verifies real APK `SHA256SUMS`, and verifies install + BLE permissions + `ACTION_ASSIST` on **API 30** and **API 36**. See [GitHub Upload & Android APK Build Guide](./docs/ANDROID_CI_UPLOAD_GUIDE.md).
 - `.github/workflows/static.yml` — Single Vite build deploying `./dist` to GitHub Pages.
 - `.github/workflows/jekyll-gh-pages.yml` — Manual dispatch only (prevents Pages concurrency conflicts).
 - `.github/workflows/readme-watch.yml` — Validates relative Markdown links, referenced scripts, and no hardcoded secrets (removed the obsolete `server.cjs` check).
