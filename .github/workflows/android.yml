@@ -59,7 +59,7 @@ jobs:
     timeout-minutes: 35
     env:
       TARGET_FLAVOR: ${{ github.event_name == 'workflow_dispatch' && inputs.flavor || (github.event_name == 'pull_request' && 'offline' || 'all') }}
-      BUILD_RELEASE: ${{ github.event_name == 'workflow_dispatch' && inputs.build_release || (github.event_name == 'pull_request' && 'false' || 'true') }}
+      BUILD_RELEASE: ${{ github.event_name == 'workflow_dispatch' && format('{0}', inputs.build_release) || (github.event_name == 'pull_request' && 'false' || 'true') }}
     steps:
       - uses: actions/checkout@v4
 
@@ -82,8 +82,8 @@ jobs:
       - name: Run unit tests (${{ env.TARGET_FLAVOR }})
         run: scripts/android_dev.sh test "$TARGET_FLAVOR"
 
-      - name: Run Android Lint (offlineDebug)
-        run: scripts/android_dev.sh lint offline
+      - name: Run Android Lint (${{ env.TARGET_FLAVOR }})
+        run: scripts/android_dev.sh lint "$TARGET_FLAVOR"
 
       - name: Build debug APK(s) (${{ env.TARGET_FLAVOR }})
         run: scripts/android_dev.sh build "$TARGET_FLAVOR"

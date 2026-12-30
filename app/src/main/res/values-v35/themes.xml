@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Android 15/16 (API 35+) enforces edge-to-edge; omit deprecated statusBarColor/navigationBarColor. -->
+    <style name="Theme.LEegR2" parent="@android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">#050711</item>
+        <item name="android:colorBackground">#050711</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowLightNavigationBar">false</item>
+    </style>
+</resources>

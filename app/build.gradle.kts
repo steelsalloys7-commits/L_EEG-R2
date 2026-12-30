@@ -26,12 +26,14 @@ android {
         }
         create("lan") {
             dimension = "network"
+            applicationIdSuffix = ".lan"
             buildConfigField("String", "NET_PROFILE", "\"LAN\"")
             buildConfigField("String", "ODM_BASE_URL", "\"http://127.0.0.1:8420\"")
             buildConfigField("Boolean", "ALLOW_ONLINE_EGRESS", "false")
         }
         create("online") {
             dimension = "network"
+            applicationIdSuffix = ".online"
             buildConfigField("String", "NET_PROFILE", "\"ONLINE\"")
             buildConfigField("String", "ODM_BASE_URL", "\"http://127.0.0.1:8420\"")
             buildConfigField("Boolean", "ALLOW_ONLINE_EGRESS", "true")
@@ -42,11 +44,22 @@ android {
     val keystorePassword = System.getenv("ANDROID_KEYSTORE_PASSWORD")
     val keyAlias = System.getenv("ANDROID_KEY_ALIAS")
     val keyPassword = System.getenv("ANDROID_KEY_PASSWORD")
+    val anySigningVarSet = !keystorePath.isNullOrBlank() ||
+        !keystorePassword.isNullOrBlank() ||
+        !keyAlias.isNullOrBlank() ||
+        !keyPassword.isNullOrBlank()
     val hasReleaseSigning = !keystorePath.isNullOrBlank() &&
         !keystorePassword.isNullOrBlank() &&
         !keyAlias.isNullOrBlank() &&
         !keyPassword.isNullOrBlank() &&
         file(keystorePath).exists()
+
+    if (anySigningVarSet && !hasReleaseSigning) {
+        throw org.gradle.api.GradleException(
+            "Incomplete or missing release signing configuration: ensure ANDROID_KEYSTORE_PATH exists " +
+                "and ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS, ANDROID_KEY_PASSWORD are all set."
+        )
+    }
 
     signingConfigs {
         if (hasReleaseSigning) {

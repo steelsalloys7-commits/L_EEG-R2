@@ -68,11 +68,13 @@ cmd_test() {
 
 cmd_lint() {
   local flavor_arg="${1:-offline}"
+  local tasks=()
   local fl
   for fl in $(resolve_flavors "$flavor_arg"); do
-    echo "[android_dev] Running Android Lint for ${fl}Debug..."
-    run_gradle ":app:lint$(capitalize "$fl")Debug"
+    tasks+=(":app:lint$(capitalize "$fl")Debug")
   done
+  echo "[android_dev] Running Android Lint task(s): ${tasks[*]}"
+  run_gradle "${tasks[@]}"
 }
 
 cmd_sha256() {
