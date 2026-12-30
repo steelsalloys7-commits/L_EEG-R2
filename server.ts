@@ -6,9 +6,12 @@ import {
   WAVE_PROBE_LOCK_BOUNDS,
   WAVE_ROUND_PRESETS,
   getListeningProfileSpec,
+  getProbeModeSpec,
   isListeningProfileId,
+  isProbeModeId,
   isWaveRoundId,
   type ListeningProfileId,
+  type ProbeModeId,
   type WaveBandKey,
   type WaveBandWeights,
   type WaveProbeHistoryEntry,
@@ -32,6 +35,7 @@ const MAX_HISTORY = 16;
 interface ProbeState {
   running: boolean;
   autonomousSync: boolean;
+  probeMode: ProbeModeId;
   listeningProfile: ListeningProfileId;
   startedAtMs: number;
   roundStartedAtMs: number;
@@ -46,6 +50,7 @@ interface ProbeState {
 const probe: ProbeState = {
   running: true,
   autonomousSync: true,
+  probeMode: 'DELIBERATE',
   listeningProfile: 'CRYSTAL_AUTONOMOUS',
   startedAtMs: Date.now(),
   roundStartedAtMs: Date.now(),
@@ -94,13 +99,15 @@ function computeListeningParams(
   baseFilterQ: number,
   modulationDepth: number,
   waveform: 'sine' | 'triangle' | 'sawtooth',
-  profileId: ListeningProfileId
+  profileId: ListeningProfileId,
+  modeId: ProbeModeId
 ): WaveProbeListeningParams {
   const spec = getListeningProfileSpec(profileId);
+  const mode = getProbeModeSpec(modeId);
 
   // Autonomous crystallization curve: eases rapidly into harmonic lock during each round
   const eased = 1 - Math.pow(1 - Math.min(1, progress * 1.45), 2.4);
-  const microRipple = Math.sin(phase * 1.2) * (1 - eased) * 4.5;
+  const microRipple = Math.sin(phase * 1.2) * (1 - eased) * (modeId === 'SLEEP' ? 1.8 : 4.5);
   const rawCrystal = probe.autonomousSync
     ? 44 + eased * 55.4 - Math.abs(microRipple)
     : 88 + Math.sin(phase * 0.4) * 3.5;
@@ -111,45 +118,51 @@ function computeListeningParams(
       ? 'LOCKED'
       : 'CONVERGING';
 
-  // Stereo binaural split scaled by active listening profile (0 on speaker mono-safe mode)
-  const binauralSplitHz = Number((beatHz * spec.binauralFactor).toFixed(2));
+  // Stereo binaural split scaled by active listening profile & probe mode
+  const binauralSplitHz = Number((beatHz * spec.binauralFactor * mode.binauralScale).toFixed(2));
   const leftHz = Number(Math.max(55, carrierHz - binauralSplitHz / 2).toFixed(2));
   const rightHz = Number(Math.min(1200, carrierHz + binauralSplitHz / 2).toFixed(2));
 
   // Warmth low-pass filter breathes smoothly with alpha/gamma energy without harsh buzz
   const energyLift = breathed.gamma * 420 + breathed.beta * 180 - breathed.delta * 140;
-  const cutoffBreath = Math.sin(phase * 0.55) * 95;
+  const cutoffBreath = Math.sin(phase * 0.55) * (modeId === 'SLEEP' ? 32 : 95);
   const filterCutoffHz = Math.round(
-    Math.max(280, Math.min(3200, (baseCutoffHz + energyLift + cutoffBreath) * spec.filterScale))
+    Math.max(
+      220,
+      Math.min(mode.maxCutoffHz, (baseCutoffHz + energyLift + cutoffBreath) * spec.filterScale * mode.cutoffScale)
+    )
   );
   const filterQ = Number(
-    Math.max(0.65, Math.min(3.8, baseFilterQ + (crystallizationPct / 100) * 0.65 + Math.cos(phase * 0.5) * 0.18)).toFixed(2)
+    Math.max(
+      0.55,
+      Math.min(3.8, (baseFilterQ + (crystallizationPct / 100) * 0.65 + Math.cos(phase * 0.5) * 0.18) * mode.filterQScale)
+    ).toFixed(2)
   );
 
   // Warm grounding sub-octave + airy crystalline fifth shimmer
   const subAnchorGain = Number(
-    Math.max(0.05, Math.min(0.36, (0.14 + breathed.delta * 0.14 + breathed.theta * 0.08) * spec.subScale)).toFixed(3)
+    Math.max(0.05, Math.min(0.4, (0.14 + breathed.delta * 0.14 + breathed.theta * 0.08) * spec.subScale * mode.subScale)).toFixed(3)
   );
   const shimmerMix = Number(
-    Math.max(0.04, Math.min(0.34, (0.10 + breathed.alpha * 0.12 + breathed.gamma * 0.09) * spec.shimmerScale)).toFixed(3)
+    Math.max(0.02, Math.min(0.34, (0.10 + breathed.alpha * 0.12 + breathed.gamma * 0.09) * spec.shimmerScale * mode.shimmerScale)).toFixed(3)
   );
 
   // Stereo width & slow pan drift for comfortable spatial movement
   const stereoWidth = Number(
-    Math.max(0, Math.min(1, spec.stereoWidthBase + Math.sin(phase * 0.35) * 0.06)).toFixed(2)
+    Math.max(0, Math.min(1, (spec.stereoWidthBase + Math.sin(phase * 0.35) * 0.06) * mode.widthScale)).toFixed(2)
   );
   const panRateHz = Number(
-    Math.max(0.04, Math.min(0.24, 0.06 + (breathed.beta + breathed.gamma) * 0.14)).toFixed(3)
+    Math.max(0.025, Math.min(0.24, (0.06 + (breathed.beta + breathed.gamma) * 0.14) * mode.panRateScale)).toFixed(3)
   );
 
-  // Equal-loudness attenuation so sawtooth / high-carrier rounds stay ear-balanced
+  // Equal-loudness attenuation + extra overnight attenuation in Sleep mode
   const waveTrimDb = waveform === 'sawtooth' ? -3.8 : waveform === 'triangle' ? -1.4 : 0;
   const pitchTrimDb = -Math.max(0, (carrierHz - 140) / 140) * 1.4;
-  const perceptualTrimDb = Number(Math.max(-9.0, Math.min(0, waveTrimDb + pitchTrimDb)).toFixed(2));
+  const perceptualTrimDb = Number(Math.max(-14.0, Math.min(0, waveTrimDb + pitchTrimDb + mode.modeTrimDb)).toFixed(2));
 
-  // Smooth isochronic pulse depth scaled for speakers vs headphones
+  // Smooth isochronic pulse depth scaled for speakers vs headphones & Sleep gentleness
   const isochronicPulseDepth = Number(
-    Math.max(0.04, Math.min(0.42, modulationDepth * spec.pulseScale)).toFixed(3)
+    Math.max(0.02, Math.min(0.42, modulationDepth * spec.pulseScale * mode.pulseScale)).toFixed(3)
   );
 
   return {
@@ -169,10 +182,16 @@ function computeListeningParams(
   };
 }
 
+function getEffectiveRoundDurationMs(presetDurationMs: number, modeId: ProbeModeId): number {
+  return Math.round(presetDurationMs * getProbeModeSpec(modeId).durationMultiplier);
+}
+
 function buildSnapshot(nowMs = Date.now()): WaveProbeSnapshot {
+  const mode = getProbeModeSpec(probe.probeMode);
   const preset = WAVE_ROUND_PRESETS[probe.roundIndex] ?? WAVE_ROUND_PRESETS[0];
+  const roundDurationMs = getEffectiveRoundDurationMs(preset.durationMs, probe.probeMode);
   const elapsedInRound = Math.max(0, nowMs - probe.roundStartedAtMs);
-  const progress = Math.min(1, elapsedInRound / preset.durationMs);
+  const progress = Math.min(1, elapsedInRound / roundDurationMs);
   const phase = probe.phaseRad;
 
   const breathed = normalizeWeights({
@@ -184,19 +203,21 @@ function buildSnapshot(nowMs = Date.now()): WaveProbeSnapshot {
   });
 
   const dominantBand = findDominantBand(breathed);
+  const waveform = mode.forceSineWaveform ? 'sine' : preset.waveform;
 
   // Authoritative carrier & beat frequency computed solely by the backend daemon
   const carrierDriftHz =
-    Math.sin(phase) * (preset.baseCarrierHz * 0.018) +
-    (breathed.gamma - breathed.delta) * 14.0;
-  const carrierHz = Number(Math.max(96, Math.min(520, preset.baseCarrierHz + carrierDriftHz)).toFixed(2));
-  const beatDriftHz = Math.cos(phase * 0.7) * 0.45 + (breathed.beta + breathed.gamma) * 1.2;
-  const beatHz = Number(Math.max(1.5, Math.min(44.0, preset.baseBeatHz + beatDriftHz)).toFixed(2));
+    Math.sin(phase) * (preset.baseCarrierHz * (probe.probeMode === 'SLEEP' ? 0.008 : 0.018)) +
+    (breathed.gamma - breathed.delta) * (probe.probeMode === 'SLEEP' ? 5.0 : 14.0);
+  const carrierHz = Number(Math.max(96, Math.min(mode.maxCarrierHz, preset.baseCarrierHz + carrierDriftHz)).toFixed(2));
+  const beatDriftHz = Math.cos(phase * 0.7) * (probe.probeMode === 'SLEEP' ? 0.2 : 0.45) + (breathed.beta + breathed.gamma) * (probe.probeMode === 'SLEEP' ? 0.4 : 1.2);
+  const rawBeatHz = preset.baseBeatHz + beatDriftHz;
+  const beatHz = Number(Math.max(1.5, Math.min(probe.probeMode === 'SLEEP' ? 8.0 : 44.0, rawBeatHz)).toFixed(2));
   const harmonicMix = Number(
-    Math.max(0.12, Math.min(0.72, preset.baseHarmonicMix + Math.sin(phase * 0.6) * 0.06)).toFixed(3)
+    Math.max(0.06, Math.min(0.72, preset.baseHarmonicMix + Math.sin(phase * 0.6) * 0.06) * (probe.probeMode === 'SLEEP' ? 0.45 : 1.0)).toFixed(3)
   );
   const modulationDepth = Number(
-    Math.max(0.08, Math.min(0.4, preset.modulationDepth + Math.cos(phase * 0.9) * 0.03)).toFixed(3)
+    Math.max(0.04, Math.min(0.4, preset.modulationDepth + Math.cos(phase * 0.9) * 0.03)).toFixed(3)
   );
 
   const listening = computeListeningParams(
@@ -208,8 +229,9 @@ function buildSnapshot(nowMs = Date.now()): WaveProbeSnapshot {
     preset.baseCutoffHz,
     preset.baseFilterQ,
     modulationDepth,
-    preset.waveform,
-    probe.listeningProfile
+    waveform,
+    probe.listeningProfile,
+    probe.probeMode
   );
 
   const bandFrequenciesHz: WaveBandWeights = {
@@ -222,12 +244,13 @@ function buildSnapshot(nowMs = Date.now()): WaveProbeSnapshot {
 
   const updatedAtIso = new Date(nowMs).toISOString();
   const digestSha256 = computeDigest(
-    `${probe.cycleIndex}|${probe.roundIndex}|${preset.id}|${probe.listeningProfile}|${carrierHz}|${beatHz}|${listening.filterCutoffHz}|${listening.crystallizationPct}`
+    `${probe.cycleIndex}|${probe.roundIndex}|${preset.id}|${probe.probeMode}|${probe.listeningProfile}|${carrierHz}|${beatHz}|${listening.filterCutoffHz}|${listening.crystallizationPct}`
   );
 
   return {
     running: probe.running,
     autonomousSync: probe.autonomousSync,
+    probeMode: probe.probeMode,
     listeningProfile: probe.listeningProfile,
     cycleIndex: probe.cycleIndex,
     roundIndex: probe.roundIndex,
@@ -237,7 +260,7 @@ function buildSnapshot(nowMs = Date.now()): WaveProbeSnapshot {
     dominantBand,
     phaseRad: Number(phase.toFixed(4)),
     roundProgressPct: Number((progress * 100).toFixed(1)),
-    roundDurationMs: preset.durationMs,
+    roundDurationMs,
     updatedAtIso,
     uptimeMs: nowMs - probe.startedAtMs,
     digestSha256,
@@ -246,8 +269,9 @@ function buildSnapshot(nowMs = Date.now()): WaveProbeSnapshot {
       carrierHz,
       beatHz,
       harmonicMix,
-      waveform: preset.waveform,
+      waveform,
       modulationDepth,
+      synthGlideSec: mode.synthGlideSec,
       bandFrequenciesHz,
       listening,
     },
@@ -276,6 +300,7 @@ function recordRoundHistory(snapshot: WaveProbeSnapshot) {
     beatHz: snapshot.target.beatHz,
     waveform: snapshot.target.waveform,
     crystallizationPct: snapshot.target.listening.crystallizationPct,
+    probeMode: snapshot.probeMode,
     listeningProfile: snapshot.listeningProfile,
     timestampIso: snapshot.updatedAtIso,
     digestSha256: snapshot.digestSha256,
@@ -298,6 +323,7 @@ function broadcastSnapshot(snapshot: WaveProbeSnapshot) {
 }
 
 function advanceRound(targetRoundId?: WaveRoundId, nowMs = Date.now()) {
+  const mode = getProbeModeSpec(probe.probeMode);
   const closingSnap = buildSnapshot(nowMs);
   recordRoundHistory(closingSnap);
 
@@ -307,8 +333,14 @@ function advanceRound(targetRoundId?: WaveRoundId, nowMs = Date.now()) {
       probe.roundIndex = idx;
     }
   } else {
-    probe.roundIndex = (probe.roundIndex + 1) % WAVE_ROUND_PRESETS.length;
-    if (probe.roundIndex === 0) {
+    // Advance only through rounds permitted by the active probe mode (Sleep keeps delta/theta)
+    const allowedIndices = mode.allowedRoundIds
+      .map((id) => WAVE_ROUND_PRESETS.findIndex((p) => p.id === id))
+      .filter((i) => i >= 0);
+    const pos = allowedIndices.indexOf(probe.roundIndex);
+    const nextPos = pos >= 0 ? (pos + 1) % allowedIndices.length : 0;
+    probe.roundIndex = allowedIndices[nextPos] ?? 0;
+    if (nextPos === 0) {
       probe.cycleIndex += 1;
     }
   }
@@ -325,11 +357,13 @@ function startProbeLoop() {
   probe.timer = setInterval(() => {
     if (!probe.running) return;
     const nowMs = Date.now();
+    const mode = getProbeModeSpec(probe.probeMode);
     const preset = WAVE_ROUND_PRESETS[probe.roundIndex] ?? WAVE_ROUND_PRESETS[0];
-    probe.phaseRad = (probe.phaseRad + 0.14) % (Math.PI * 2000);
+    const effectiveDurationMs = getEffectiveRoundDurationMs(preset.durationMs, probe.probeMode);
+    probe.phaseRad = (probe.phaseRad + mode.phaseStepRad) % (Math.PI * 2000);
 
-    // Advance automatically across wave rounds only when autonomousSync is enabled
-    if (probe.autonomousSync && nowMs - probe.roundStartedAtMs >= preset.durationMs) {
+    // Advance automatically across mode-permitted wave rounds when autonomousSync is enabled
+    if (probe.autonomousSync && nowMs - probe.roundStartedAtMs >= effectiveDurationMs) {
       advanceRound(undefined, nowMs);
       return;
     }
@@ -354,12 +388,14 @@ async function createServer() {
       ok: true,
       running: snap.running,
       autonomousSync: snap.autonomousSync,
+      probeMode: snap.probeMode,
       listeningProfile: snap.listeningProfile,
       cycleIndex: snap.cycleIndex,
       roundId: snap.roundId,
       carrierHz: snap.target.carrierHz,
       beatHz: snap.target.beatHz,
       filterCutoffHz: snap.target.listening.filterCutoffHz,
+      perceptualTrimDb: snap.target.listening.perceptualTrimDb,
       crystallizationPct: snap.target.listening.crystallizationPct,
       digestSha256: snap.digestSha256,
       connectedClients: probe.clients.size,
@@ -401,6 +437,7 @@ async function createServer() {
       action?: unknown;
       roundId?: unknown;
       listeningProfile?: unknown;
+      probeMode?: unknown;
     };
     const action = typeof body.action === 'string' ? body.action : 'advance';
 
@@ -411,7 +448,37 @@ async function createServer() {
         });
         return;
       }
+      const mode = getProbeModeSpec(probe.probeMode);
+      if (!mode.allowedRoundIds.includes(body.roundId)) {
+        res.status(400).json({
+          error: `Round ${body.roundId} is unavailable in ${mode.label} mode. Switch to Deliberate Focus to use higher-frequency bands.`,
+        });
+        return;
+      }
       const next = advanceRound(body.roundId);
+      res.json(next);
+      return;
+    }
+
+    if (action === 'set_mode') {
+      if (typeof body.probeMode !== 'string' || !isProbeModeId(body.probeMode)) {
+        res.status(400).json({
+          error: 'Invalid probeMode. Allowed: DELIBERATE, SLEEP.',
+        });
+        return;
+      }
+      const closingSnap = buildSnapshot();
+      recordRoundHistory(closingSnap);
+      probe.probeMode = body.probeMode;
+      const mode = getProbeModeSpec(probe.probeMode);
+      const currentRound = WAVE_ROUND_PRESETS[probe.roundIndex];
+      if (!currentRound || !mode.allowedRoundIds.includes(currentRound.id)) {
+        const fallbackIdx = WAVE_ROUND_PRESETS.findIndex((p) => p.id === mode.allowedRoundIds[0]);
+        probe.roundIndex = fallbackIdx >= 0 ? fallbackIdx : 0;
+      }
+      probe.roundStartedAtMs = Date.now();
+      const next = buildSnapshot();
+      broadcastSnapshot(next);
       res.json(next);
       return;
     }
@@ -459,7 +526,7 @@ async function createServer() {
     }
 
     res.status(400).json({
-      error: 'Unsupported action. Allowed: advance, select, toggle_running, toggle_autonomous, set_listening_profile.',
+      error: 'Unsupported action. Allowed: advance, select, set_mode, toggle_running, toggle_autonomous, set_listening_profile.',
     });
   });
 

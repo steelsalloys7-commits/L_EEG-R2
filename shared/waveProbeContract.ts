@@ -10,6 +10,8 @@ export type WaveBandKey = 'delta' | 'theta' | 'alpha' | 'beta' | 'gamma';
 
 export type ProbeSynthWaveform = 'sine' | 'triangle' | 'sawtooth';
 
+export type ProbeModeId = 'DELIBERATE' | 'SLEEP';
+
 export type ListeningProfileId =
   | 'CRYSTAL_AUTONOMOUS'
   | 'HEADPHONE_BINAURAL'
@@ -30,6 +32,29 @@ export interface WaveBandWeights {
   alpha: number; // 8-13 Hz
   beta: number; // 13-30 Hz
   gamma: number; // 30-45 Hz
+}
+
+export interface ProbeModeSpec {
+  id: ProbeModeId;
+  label: string;
+  shortLabel: string;
+  description: string;
+  allowedRoundIds: ReadonlyArray<WaveRoundId>;
+  durationMultiplier: number; // multiplies preset durationMs
+  phaseStepRad: number; // drift speed per daemon tick
+  forceSineWaveform: boolean;
+  maxCarrierHz: number;
+  binauralScale: number;
+  cutoffScale: number;
+  maxCutoffHz: number;
+  filterQScale: number;
+  subScale: number;
+  shimmerScale: number;
+  pulseScale: number;
+  widthScale: number;
+  panRateScale: number;
+  modeTrimDb: number; // extra overnight attenuation for Sleep
+  synthGlideSec: number; // setTargetAtTime transition smoothing
 }
 
 export interface ListeningProfileSpec {
@@ -82,6 +107,7 @@ export interface WaveProbeSynthTarget {
   harmonicMix: number;
   waveform: ProbeSynthWaveform;
   modulationDepth: number;
+  synthGlideSec: number;
   bandFrequenciesHz: WaveBandWeights;
   listening: WaveProbeListeningParams;
 }
@@ -98,6 +124,7 @@ export interface WaveProbeLockBounds {
   maxMonitorGain: number;
   allowCombinationSwitch: true;
   allowListeningProfileSwitch: true;
+  allowModeSwitch: true;
 }
 
 export interface WaveProbeHistoryEntry {
@@ -110,6 +137,7 @@ export interface WaveProbeHistoryEntry {
   beatHz: number;
   waveform: ProbeSynthWaveform;
   crystallizationPct: number;
+  probeMode: ProbeModeId;
   listeningProfile: ListeningProfileId;
   timestampIso: string;
   digestSha256: string;
@@ -118,6 +146,7 @@ export interface WaveProbeHistoryEntry {
 export interface WaveProbeSnapshot {
   running: boolean;
   autonomousSync: boolean;
+  probeMode: ProbeModeId;
   listeningProfile: ListeningProfileId;
   cycleIndex: number;
   roundIndex: number;
@@ -198,6 +227,60 @@ export const WAVE_LISTENING_PROFILES: ReadonlyArray<ListeningProfileSpec> = [
   },
 ];
 
+export const WAVE_PROBE_MODES: ReadonlyArray<ProbeModeSpec> = [
+  {
+    id: 'DELIBERATE',
+    label: 'Deliberate Focus',
+    shortLabel: 'Deliberate',
+    description: 'Conscious binaural listening with full L/R clarity across all 6 wave rounds.',
+    allowedRoundIds: [
+      'DELTA_THETA_GROUND',
+      'THETA_ALPHA_BRIDGE',
+      'ALPHA_COHERENCE',
+      'ALPHA_BETA_FOCUS',
+      'BETA_GAMMA_SYNC',
+      'FULL_SPECTRUM_ROUND',
+    ],
+    durationMultiplier: 1.0,
+    phaseStepRad: 0.14,
+    forceSineWaveform: false,
+    maxCarrierHz: 520,
+    binauralScale: 1.0,
+    cutoffScale: 1.0,
+    maxCutoffHz: 3200,
+    filterQScale: 1.0,
+    subScale: 1.0,
+    shimmerScale: 1.0,
+    pulseScale: 1.0,
+    widthScale: 1.0,
+    panRateScale: 1.0,
+    modeTrimDb: 0,
+    synthGlideSec: 0.14,
+  },
+  {
+    id: 'SLEEP',
+    label: 'Overnight Sleep',
+    shortLabel: 'Sleep',
+    description: 'Ultra-gentle delta/theta sine bed with deep low-pass warmth, slower drift, and -5.5 dB attenuation for all-night play.',
+    allowedRoundIds: ['DELTA_THETA_GROUND', 'THETA_ALPHA_BRIDGE'],
+    durationMultiplier: 3.5,
+    phaseStepRad: 0.04,
+    forceSineWaveform: true,
+    maxCarrierHz: 186,
+    binauralScale: 0.72,
+    cutoffScale: 0.48,
+    maxCutoffHz: 440,
+    filterQScale: 0.55,
+    subScale: 1.18,
+    shimmerScale: 0.35,
+    pulseScale: 0.25,
+    widthScale: 0.62,
+    panRateScale: 0.35,
+    modeTrimDb: -5.5,
+    synthGlideSec: 0.45,
+  },
+];
+
 export const WAVE_PROBE_LOCK_BOUNDS: WaveProbeLockBounds = {
   frequencyLocked: true,
   waveformLocked: true,
@@ -210,6 +293,7 @@ export const WAVE_PROBE_LOCK_BOUNDS: WaveProbeLockBounds = {
   maxMonitorGain: 0.45,
   allowCombinationSwitch: true,
   allowListeningProfileSwitch: true,
+  allowModeSwitch: true,
 };
 
 export const WAVE_ROUND_PRESETS: ReadonlyArray<WaveRoundPreset> = [
@@ -319,6 +403,14 @@ export function isWaveRoundId(value: string): value is WaveRoundId {
 
 export function isListeningProfileId(value: string): value is ListeningProfileId {
   return WAVE_LISTENING_PROFILES.some((p) => p.id === value);
+}
+
+export function isProbeModeId(value: string): value is ProbeModeId {
+  return WAVE_PROBE_MODES.some((m) => m.id === value);
+}
+
+export function getProbeModeSpec(id: ProbeModeId): ProbeModeSpec {
+  return WAVE_PROBE_MODES.find((m) => m.id === id) ?? WAVE_PROBE_MODES[0];
 }
 
 export function getListeningProfileSpec(id: ListeningProfileId): ListeningProfileSpec {

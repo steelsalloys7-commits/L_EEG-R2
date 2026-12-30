@@ -574,7 +574,7 @@ export function createAudioTelemetryEngine(fftSize = 2048): AudioTelemetryEngine
       return;
     }
     const now = ctx.currentTime;
-    const tc = 0.14;
+    const tc = Math.max(0.08, Math.min(0.8, opts.target.synthGlideSec || 0.14));
     const p = computeListeningGraphParams(opts.target, opts.trimOffsetHz);
 
     if (oscLeft.type !== opts.target.waveform) {

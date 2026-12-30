@@ -1,16 +1,18 @@
 import React, { useEffect, useRef } from 'react';
 import {
   AudioWaveform,
+  Eye,
   FileAudio,
   Lock,
   Mic,
+  Moon,
   SkipForward,
   Square,
   Volume2,
   VolumeX,
   X,
 } from 'lucide-react';
-import { getListeningProfileSpec } from '../../shared/waveProbeContract';
+import { getListeningProfileSpec, getProbeModeSpec } from '../../shared/waveProbeContract';
 import { AudioTelemetryController } from '../hooks/useAudioTelemetry';
 
 interface AudioControlBarProps {
@@ -146,6 +148,36 @@ export const AudioControlBar: React.FC<AudioControlBarProps> = ({
           Next
         </button>
 
+        <button
+          type="button"
+          disabled={audio.probeStatus !== 'LIVE'}
+          onClick={() =>
+            void audio.setProbeMode(probe?.probeMode === 'SLEEP' ? 'DELIBERATE' : 'SLEEP')
+          }
+          title={
+            probe?.probeMode === 'SLEEP'
+              ? 'Overnight Sleep active — click to switch to Deliberate Focus'
+              : 'Deliberate Focus active — click to switch to gentle Overnight Sleep'
+          }
+          className={`flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border px-2 py-1 text-[10px] font-semibold transition cursor-pointer disabled:opacity-40 ${
+            probe?.probeMode === 'SLEEP'
+              ? 'border-violet-400/65 bg-violet-500/20 text-violet-100'
+              : 'border-cyan-300/35 bg-[#0C1322] text-cyan-200 hover:border-cyan-300/60'
+          }`}
+        >
+          {probe?.probeMode === 'SLEEP' ? (
+            <>
+              <Moon className="h-2.5 w-2.5" />
+              Sleep
+            </>
+          ) : (
+            <>
+              <Eye className="h-2.5 w-2.5" />
+              Deliberate
+            </>
+          )}
+        </button>
+
         {audio.source !== 'OFF' && (
           <button
             type="button"
@@ -254,6 +286,10 @@ export const AudioControlBar: React.FC<AudioControlBarProps> = ({
                 {probe.target.listening.crystalState} {Math.round(probe.target.listening.crystallizationPct)}%
               </span>
               {' · '}
+              <span className={probe.probeMode === 'SLEEP' ? 'text-violet-300' : 'text-cyan-200'}>
+                {getProbeModeSpec(probe.probeMode).shortLabel.toUpperCase()}
+              </span>
+              {' · '}
               {getListeningProfileSpec(probe.listeningProfile).label}
               {' · '}
               <span className="text-cyan-200 tabular-nums">
@@ -268,7 +304,8 @@ export const AudioControlBar: React.FC<AudioControlBarProps> = ({
         </span>
         {probe && (
           <span className="shrink-0 text-slate-400 tabular-nums">
-            C{probe.cycleIndex}·R{probe.roundIndex + 1}/6
+            C{probe.cycleIndex}·R{probe.roundIndex + 1}/
+            {getProbeModeSpec(probe.probeMode).allowedRoundIds.length}
           </span>
         )}
       </div>

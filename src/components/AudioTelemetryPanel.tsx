@@ -2,9 +2,11 @@ import React, { useEffect, useRef } from 'react';
 import {
   AudioWaveform,
   Download,
+  Eye,
   FileAudio,
   Lock,
   Mic,
+  Moon,
   Pause,
   Play,
   SkipForward,
@@ -14,9 +16,11 @@ import {
 } from 'lucide-react';
 import {
   getListeningProfileSpec,
+  getProbeModeSpec,
   WAVE_BAND_META,
   WAVE_LISTENING_PROFILES,
   WAVE_PROBE_LOCK_BOUNDS,
+  WAVE_PROBE_MODES,
   WAVE_ROUND_PRESETS,
 } from '../../shared/waveProbeContract';
 import {
@@ -162,6 +166,7 @@ export const AudioTelemetryPanel: React.FC<AudioTelemetryPanelProps> = ({ audio 
   const statusColor =
     source === 'OFF' ? '#94A3B8' : frame.clipping ? '#FF0055' : '#00FF9D';
   const listening = probeState?.target.listening ?? null;
+  const activeModeSpec = probeState ? getProbeModeSpec(probeState.probeMode) : WAVE_PROBE_MODES[0];
   const lockedCarrier = probeState ? probeState.target.carrierHz + trimOffsetHz : 0;
   const lockedLeftHz = listening ? listening.leftHz + trimOffsetHz : 0;
   const lockedRightHz = listening ? listening.rightHz + trimOffsetHz : 0;
@@ -169,7 +174,7 @@ export const AudioTelemetryPanel: React.FC<AudioTelemetryPanelProps> = ({ audio 
   return (
     <div className="space-y-3 p-3 pb-6">
       {/* 1. Backend Async Wave-Round Probe (Authoritative Synth Clock) */}
-      <HudCard accent={probeStatus === 'LIVE' ? 'green' : 'amber'}>
+      <HudCard accent={probeStatus === 'LIVE' ? (probeState?.probeMode === 'SLEEP' ? 'cyan' : 'green') : 'amber'}>
         <div className="mb-2 flex flex-wrap items-start justify-between gap-2">
           <div className="min-w-0">
             <div className="flex items-center gap-1.5">
@@ -210,6 +215,53 @@ export const AudioTelemetryPanel: React.FC<AudioTelemetryPanelProps> = ({ audio 
 
         {probeState && (
           <>
+            {/* Probe Listening Mode: Deliberate Focus vs Overnight Sleep */}
+            <div className="mb-2.5">
+              <div className="mb-1 flex items-center justify-between text-[10px] text-[#94A3B8]">
+                <span className="font-semibold text-slate-200">Probe Listening Mode</span>
+                <span className="font-mono-tech text-[9px] text-slate-400">
+                  {activeModeSpec.modeTrimDb < 0
+                    ? `${activeModeSpec.modeTrimDb} dB · Sine Only · ${Math.round(activeModeSpec.durationMultiplier * 12)}s rounds`
+                    : 'Full 6-round spectrum · Conscious binaural'}
+                </span>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                {WAVE_PROBE_MODES.map((m) => {
+                  const selected = probeState.probeMode === m.id;
+                  const isSleep = m.id === 'SLEEP';
+                  return (
+                    <button
+                      key={m.id}
+                      type="button"
+                      onClick={() => void audio.setProbeMode(m.id)}
+                      className={`rounded-xl border px-2.5 py-2 text-left transition cursor-pointer ${
+                        selected
+                          ? isSleep
+                            ? 'border-violet-400/70 bg-violet-500/18 text-violet-100'
+                            : 'border-[#00FF9D]/65 bg-[#00FF9D]/14 text-[#E2E8F0]'
+                          : 'border-slate-400/18 bg-[#050711]/70 text-slate-300 hover:border-cyan-300/40'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-1.5">
+                        <span className="flex items-center gap-1.5 text-[11px] font-semibold">
+                          {isSleep ? (
+                            <Moon className={`h-3.5 w-3.5 ${selected ? 'text-violet-300' : 'text-slate-400'}`} />
+                          ) : (
+                            <Eye className={`h-3.5 w-3.5 ${selected ? 'text-[#00FF9D]' : 'text-slate-400'}`} />
+                          )}
+                          {m.label}
+                        </span>
+                        <span className="font-mono-tech text-[9px] text-slate-400">
+                          {isSleep ? 'Gentle' : 'Active'}
+                        </span>
+                      </div>
+                      <p className="mt-1 text-[10px] leading-snug text-slate-400">{m.description}</p>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
             {/* Autonomous Crystallization meter */}
             {listening && (
               <div className="mb-2.5 rounded-xl border border-cyan-300/20 bg-[#050711]/75 p-2">
@@ -255,7 +307,10 @@ export const AudioTelemetryPanel: React.FC<AudioTelemetryPanelProps> = ({ audio 
                 {' · '}
                 Cycle <span className="font-mono-tech tabular-nums">{probeState.cycleIndex}</span>
                 {' · '}
-                Round <span className="font-mono-tech tabular-nums">{probeState.roundIndex + 1}/6</span>
+                Round{' '}
+                <span className="font-mono-tech tabular-nums">
+                  {probeState.roundIndex + 1}/{activeModeSpec.allowedRoundIds.length}
+                </span>
                 {' · '}
                 SHA <span className="font-mono-tech text-cyan-200">{probeState.digestSha256}</span>
               </span>
@@ -368,25 +423,42 @@ export const AudioTelemetryPanel: React.FC<AudioTelemetryPanelProps> = ({ audio 
             <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5">
               {WAVE_ROUND_PRESETS.map((preset) => {
                 const active = probeState.roundId === preset.id;
+                const allowed = activeModeSpec.allowedRoundIds.includes(preset.id);
                 return (
                   <button
                     key={preset.id}
                     type="button"
+                    disabled={!allowed}
+                    title={
+                      allowed
+                        ? preset.description
+                        : 'Unavailable in Overnight Sleep mode — switch to Deliberate Focus to activate.'
+                    }
                     onClick={() => void audio.selectProbeRound(preset.id)}
-                    className={`rounded-lg border px-2 py-1.5 text-left transition cursor-pointer ${
-                      active
-                        ? 'border-[#00FF9D]/60 bg-[#00FF9D]/14 text-[#E2E8F0]'
-                        : 'border-slate-400/16 bg-[#050711]/70 text-slate-300 hover:border-cyan-300/40'
+                    className={`rounded-lg border px-2 py-1.5 text-left transition ${
+                      !allowed
+                        ? 'cursor-not-allowed border-slate-500/12 bg-[#050711]/35 text-slate-500 opacity-50'
+                        : active
+                          ? probeState.probeMode === 'SLEEP'
+                            ? 'cursor-pointer border-violet-400/65 bg-violet-500/18 text-violet-100'
+                            : 'cursor-pointer border-[#00FF9D]/60 bg-[#00FF9D]/14 text-[#E2E8F0]'
+                          : 'cursor-pointer border-slate-400/16 bg-[#050711]/70 text-slate-300 hover:border-cyan-300/40'
                     }`}
                   >
                     <div className="truncate text-[10px] font-semibold">{preset.label}</div>
                     <div className="font-mono-tech text-[9px] text-slate-400 tabular-nums">
-                      {preset.baseCarrierHz} Hz · {preset.baseBeatHz} Hz · {preset.waveform}
+                      {preset.baseCarrierHz} Hz · {preset.baseBeatHz} Hz ·{' '}
+                      {activeModeSpec.forceSineWaveform && allowed ? 'sine' : preset.waveform}
                     </div>
                   </button>
                 );
               })}
             </div>
+            {probeState.probeMode === 'SLEEP' && (
+              <p className="mt-1.5 text-[10px] text-violet-200/80">
+                Overnight Sleep keeps cycling strictly between gentle Delta-Theta Ground and Theta-Alpha Bridge pure sine rounds (max 440 Hz warmth filter, -5.5 dB attenuation).
+              </p>
+            )}
           </>
         )}
       </HudCard>
@@ -745,7 +817,7 @@ export const AudioTelemetryPanel: React.FC<AudioTelemetryPanelProps> = ({ audio 
                   C{entry.cycleIndex}·R{entry.roundIndex + 1} {entry.roundLabel}
                 </span>
                 <span className="shrink-0 text-slate-400 tabular-nums">
-                  {Math.round(entry.crystallizationPct)}% · {getListeningProfileSpec(entry.listeningProfile).label} · {entry.carrierHz.toFixed(1)}/{entry.beatHz.toFixed(1)}Hz · {entry.digestSha256.slice(0, 8)}
+                  {getProbeModeSpec(entry.probeMode).shortLabel} · {Math.round(entry.crystallizationPct)}% · {getListeningProfileSpec(entry.listeningProfile).label} · {entry.carrierHz.toFixed(1)}/{entry.beatHz.toFixed(1)}Hz · {entry.digestSha256.slice(0, 8)}
                 </span>
               </div>
             ))}

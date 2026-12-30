@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   clampTrimOffsetHz,
   type ListeningProfileId,
+  type ProbeModeId,
   type WaveProbeSnapshot,
   type WaveRoundId,
 } from '../../shared/waveProbeContract';
@@ -54,6 +55,7 @@ export interface AudioTelemetryController {
   advanceProbeRound: () => Promise<void>;
   selectProbeRound: (roundId: WaveRoundId) => Promise<void>;
   toggleProbeRunning: () => Promise<void>;
+  setProbeMode: (modeId: ProbeModeId) => Promise<void>;
   setListeningProfile: (profileId: ListeningProfileId) => Promise<void>;
   toggleAutonomousSync: () => Promise<void>;
   clearError: () => void;
@@ -352,6 +354,11 @@ export function useAudioTelemetry(): AudioTelemetryController {
     [postProbeCycle]
   );
 
+  const setProbeMode = useCallback(
+    (modeId: ProbeModeId) => postProbeCycle({ action: 'set_mode', probeMode: modeId }),
+    [postProbeCycle]
+  );
+
   const setListeningProfile = useCallback(
     (profileId: ListeningProfileId) =>
       postProbeCycle({ action: 'set_listening_profile', listeningProfile: profileId }),
@@ -459,6 +466,7 @@ export function useAudioTelemetry(): AudioTelemetryController {
     advanceProbeRound,
     selectProbeRound,
     toggleProbeRunning,
+    setProbeMode,
     setListeningProfile,
     toggleAutonomousSync,
     clearError,
