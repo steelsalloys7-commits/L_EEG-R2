@@ -35,9 +35,11 @@ jobs:
             find _site -maxdepth 3 -type f | sort >&2
             exit 1
           fi
-          echo "### Jekyll Build-Only Verification" >> "$GITHUB_STEP_SUMMARY"
-          echo "- Output directory: \`_site\` ($(find _site -type f | wc -l) files)" >> "$GITHUB_STEP_SUMMARY"
-          echo "- Homepage \`_site/index.html\`: \`PASS\`" >> "$GITHUB_STEP_SUMMARY"
+          {
+            echo "### Jekyll Build-Only Verification"
+            echo "- Output directory: \`_site\` ($(find _site -type f | wc -l) files)"
+            echo "- Homepage \`_site/index.html\`: \`PASS\`"
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload built Jekyll docs artifact
         uses: actions/upload-artifact@v4
