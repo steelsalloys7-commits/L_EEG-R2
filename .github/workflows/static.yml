@@ -68,10 +68,12 @@ jobs:
             echo "ERROR: Found root-absolute /assets/ path in dist/index.html (breaks GitHub Pages subpaths)." >&2
             exit 1
           fi
-          echo "### Web Build Verification" >> "$GITHUB_STEP_SUMMARY"
-          echo "- Node version: \`$(node -v)\`" >> "$GITHUB_STEP_SUMMARY"
-          echo "- Bundle files: \`$(find dist -type f | wc -l)\`" >> "$GITHUB_STEP_SUMMARY"
-          echo "- Relative asset paths: \`PASS\`" >> "$GITHUB_STEP_SUMMARY"
+          {
+            echo "### Web Build Verification"
+            echo "- Node version: \`$(node -v)\`"
+            echo "- Bundle files: \`$(find dist -type f | wc -l)\`"
+            echo "- Relative asset paths: \`PASS\`"
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Smoke-test Node 22 Express server
         run: npm run check:server
