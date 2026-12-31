@@ -318,10 +318,22 @@ function recordRoundHistory(snapshot: WaveProbeSnapshot) {
   }
 }
 
+const MAX_CLIENT_BACKLOG_BYTES = 64 * 1024;
+
 function broadcastSnapshot(snapshot: WaveProbeSnapshot) {
   if (probe.clients.size === 0) return;
   const frame = `event: wave_round\ndata: ${JSON.stringify(snapshot)}\n\n`;
   for (const res of probe.clients) {
+    if (res.writableEnded || res.destroyed) {
+      probe.clients.delete(res);
+      continue;
+    }
+    if (res.writableLength > MAX_CLIENT_BACKLOG_BYTES) {
+      probe.clients.delete(res);
+      res.destroy();
+      continue;
+    }
+    if (res.writableNeedDrain) continue;
     try {
       res.write(frame);
     } catch {
@@ -441,6 +453,7 @@ async function createServer() {
     res.setHeader('X-Accel-Buffering', 'no');
     res.flushHeaders?.();
 
+    res.write('retry: 2500\n\n');
     probe.clients.add(res);
     res.write(`event: wave_round\ndata: ${JSON.stringify(buildSnapshot())}\n\n`);
 

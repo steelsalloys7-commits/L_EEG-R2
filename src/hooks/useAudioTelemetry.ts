@@ -140,9 +140,16 @@ export function useAudioTelemetry(): AudioTelemetryController {
     let es: EventSource | null = null;
     let reconnectTimer: number | null = null;
     let connected = false;
+    let lastEventAt = Date.now();
+    const STALE_MS = 5000; // 20 server ticks at 250 ms
+    const WATCHDOG_MS = 2000;
 
     const applySnapshot = (snap: WaveProbeSnapshot) => {
       if (disposed) return;
+      // Drop out-of-order or stale backlog frames (e.g. burst after screen-off)
+      const prev = latestProbeSnapRef.current;
+      if (prev && Date.parse(snap.updatedAtIso) < Date.parse(prev.updatedAtIso)) return;
+      lastEventAt = Date.now();
       latestProbeSnapRef.current = snap;
       connected = true;
 
@@ -166,6 +173,7 @@ export function useAudioTelemetry(): AudioTelemetryController {
 
     const connect = () => {
       if (disposed) return;
+      lastEventAt = Date.now();
       if (reconnectTimer !== null) {
         window.clearTimeout(reconnectTimer);
         reconnectTimer = null;
@@ -214,12 +222,30 @@ export function useAudioTelemetry(): AudioTelemetryController {
       }
     };
 
+    // Zombie-stream guard: EventSource may stay "open" after screen-off or a network switch
+    // without firing onerror. If no snapshot arrives for STALE_MS, force a reconnect.
+    const checkStale = () => {
+      if (disposed) return;
+      // The server sends no snapshots while paused, so silence is expected then.
+      if (latestProbeSnapRef.current?.running === false) {
+        lastEventAt = Date.now();
+        return;
+      }
+      if (Date.now() - lastEventAt > STALE_MS) {
+        connected = false;
+        setProbeStatus('OFFLINE');
+        setProbeError('Wave probe stream went quiet — reconnecting…');
+        connect();
+      }
+    };
+
     const handleVisibilityOrFocus = () => {
       if (disposed) return;
       if (sourceRef.current !== 'OFF') {
         void engineRef.current?.ensureRunning();
       }
       if (!document.hidden) {
+        checkStale();
         if (latestProbeSnapRef.current) {
           setProbeState(latestProbeSnapRef.current);
           if (connected) {
@@ -238,6 +264,7 @@ export function useAudioTelemetry(): AudioTelemetryController {
     };
 
     connect();
+    const watchdogId = window.setInterval(checkStale, WATCHDOG_MS);
     document.addEventListener('visibilitychange', handleVisibilityOrFocus);
     window.addEventListener('focus', handleVisibilityOrFocus);
     window.addEventListener('pageshow', handleVisibilityOrFocus);
@@ -246,6 +273,7 @@ export function useAudioTelemetry(): AudioTelemetryController {
     return () => {
       disposed = true;
       es?.close();
+      window.clearInterval(watchdogId);
       if (reconnectTimer !== null) window.clearTimeout(reconnectTimer);
       document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
       window.removeEventListener('focus', handleVisibilityOrFocus);
