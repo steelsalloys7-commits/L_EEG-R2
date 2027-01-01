@@ -9,7 +9,9 @@ import {
   Moon,
   Pause,
   Play,
+  RotateCcw,
   SkipForward,
+  SlidersHorizontal,
   Square,
   Volume2,
   VolumeX,
@@ -55,6 +57,7 @@ export const AudioTelemetryPanel: React.FC<AudioTelemetryPanelProps> = ({ audio 
     probeState,
     probeError,
     trimOffsetHz,
+    personalization,
     monitorEnabled,
     monitorGain,
     fileName,
@@ -461,6 +464,176 @@ export const AudioTelemetryPanel: React.FC<AudioTelemetryPanelProps> = ({ audio 
             )}
           </>
         )}
+      </HudCard>
+
+      {/* 1b. Probe Personalization (Complexity & Goal Diversion Sliders) */}
+      <HudCard accent={personalization.goalDiversionPct > 0 ? 'amber' : 'purple'}>
+        <div className="mb-2 flex flex-wrap items-start justify-between gap-2">
+          <div className="min-w-0">
+            <div className="flex items-center gap-1.5">
+              <SlidersHorizontal className="h-3.5 w-3.5 text-violet-300" />
+              <h3 className="font-display text-[12px] font-bold tracking-wider text-[#E2E8F0]">
+                Probe Personalization
+              </h3>
+            </div>
+            <p className="mt-0.5 text-[11px] leading-snug text-[#94A3B8]">
+              Shape harmonic complexity and bounded goal diversion inside{' '}
+              <span className="font-mono-tech text-slate-200">{activeModeSpec.shortLabel}</span> mode limits
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={audio.resetPersonalization}
+            className="flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border border-slate-400/22 bg-[#050711] px-2 py-1 text-[10px] font-semibold text-slate-300 transition hover:border-cyan-300/45 hover:text-cyan-200 cursor-pointer"
+          >
+            <RotateCcw className="h-3 w-3" />
+            Reset
+          </button>
+        </div>
+
+        {/* Quick Personalization Presets */}
+        <div className="mb-3 grid grid-cols-3 gap-1.5">
+          {[
+            {
+              label: 'Canonical',
+              sub: '0% divert',
+              values: { complexityPct: 35, goalDiversionPct: 0, diversionBiasPct: 0, adaptationRatePct: 50 },
+            },
+            {
+              label: 'Exploratory',
+              sub: '38% divert',
+              values: { complexityPct: 68, goalDiversionPct: 38, diversionBiasPct: 20, adaptationRatePct: 45 },
+            },
+            {
+              label: 'Deep Diverge',
+              sub: '75% divert',
+              values: { complexityPct: 86, goalDiversionPct: 75, diversionBiasPct: -35, adaptationRatePct: 32 },
+            },
+          ].map((preset) => {
+            const matches =
+              personalization.complexityPct === preset.values.complexityPct &&
+              personalization.goalDiversionPct === preset.values.goalDiversionPct &&
+              personalization.diversionBiasPct === preset.values.diversionBiasPct;
+            return (
+              <button
+                key={preset.label}
+                type="button"
+                onClick={() => audio.setPersonalization(preset.values)}
+                className={`rounded-lg border px-2 py-1.5 text-left transition cursor-pointer ${
+                  matches
+                    ? 'border-violet-400/65 bg-violet-500/18 text-violet-100'
+                    : 'border-slate-400/16 bg-[#050711]/70 text-slate-300 hover:border-violet-400/40'
+                }`}
+              >
+                <div className="truncate text-[10px] font-semibold">{preset.label}</div>
+                <div className="font-mono-tech text-[8px] text-slate-400">{preset.sub}</div>
+              </button>
+            );
+          })}
+        </div>
+
+        {/* Personalization Sliders */}
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          <div className="min-w-0 space-y-1">
+            <div className="flex items-center justify-between gap-2 text-[10px]">
+              <label htmlFor="probe-complexity-slider" className="text-slate-300 font-semibold">
+                Complexity
+              </label>
+              <span className="font-mono-tech font-bold text-violet-300 tabular-nums">
+                {personalization.complexityPct}%
+              </span>
+            </div>
+            <input
+              id="probe-complexity-slider"
+              type="range"
+              min={0}
+              max={100}
+              step={1}
+              value={personalization.complexityPct}
+              onChange={(e) => audio.setPersonalization({ complexityPct: Number(e.target.value) })}
+              className="axiom-slider purple w-full"
+            />
+            <p className="text-[9px] leading-snug text-slate-400">
+              Harmonics, shimmer, filter Q, stereo width & cross-band ripple
+            </p>
+          </div>
+
+          <div className="min-w-0 space-y-1">
+            <div className="flex items-center justify-between gap-2 text-[10px]">
+              <label htmlFor="probe-diversion-slider" className="text-slate-300 font-semibold">
+                Goal Diversion
+              </label>
+              <span className="font-mono-tech font-bold text-[#FFAA00] tabular-nums">
+                {personalization.goalDiversionPct}%
+              </span>
+            </div>
+            <input
+              id="probe-diversion-slider"
+              type="range"
+              min={0}
+              max={100}
+              step={1}
+              value={personalization.goalDiversionPct}
+              onChange={(e) => audio.setPersonalization({ goalDiversionPct: Number(e.target.value) })}
+              className="axiom-slider amber w-full"
+            />
+            <p className="text-[9px] leading-snug text-slate-400">
+              Bounded departure from active round target (never breaks mode ceiling)
+            </p>
+          </div>
+
+          <div className="min-w-0 space-y-1">
+            <div className="flex items-center justify-between gap-2 text-[10px]">
+              <label htmlFor="probe-bias-slider" className="text-slate-300 font-semibold">
+                Diversion Bias
+              </label>
+              <span className="font-mono-tech font-bold text-cyan-200 tabular-nums">
+                {personalization.diversionBiasPct > 0
+                  ? `+${personalization.diversionBiasPct}% Alert`
+                  : personalization.diversionBiasPct < 0
+                    ? `${personalization.diversionBiasPct}% Calm`
+                    : '0% Balanced'}
+              </span>
+            </div>
+            <input
+              id="probe-bias-slider"
+              type="range"
+              min={-100}
+              max={100}
+              step={5}
+              value={personalization.diversionBiasPct}
+              onChange={(e) => audio.setPersonalization({ diversionBiasPct: Number(e.target.value) })}
+              className="axiom-slider w-full"
+            />
+            <p className="text-[9px] leading-snug text-slate-400">
+              Steers diversion calmer (δ/θ), balanced oscillation, or brighter (β/γ)
+            </p>
+          </div>
+
+          <div className="min-w-0 space-y-1">
+            <div className="flex items-center justify-between gap-2 text-[10px]">
+              <label htmlFor="probe-adapt-slider" className="text-slate-300 font-semibold">
+                Adaptation Rate
+              </label>
+              <span className="font-mono-tech font-bold text-[#00FF9D] tabular-nums">
+                {personalization.adaptationRatePct}%
+              </span>
+            </div>
+            <input
+              id="probe-adapt-slider"
+              type="range"
+              min={0}
+              max={100}
+              step={1}
+              value={personalization.adaptationRatePct}
+              onChange={(e) => audio.setPersonalization({ adaptationRatePct: Number(e.target.value) })}
+              className="axiom-slider green w-full"
+            />
+            <p className="text-[9px] leading-snug text-slate-400">
+              Controls glide & convergence speed ({probeState ? `${probeState.target.synthGlideSec.toFixed(2)}s glide` : 'adaptive glide'})
+            </p>
+          </div>
+        </div>
       </HudCard>
 
       {/* 2. Live Web Audio Studio (Oscilloscope + 7-Band FFT + Locked Synth Specs) */}

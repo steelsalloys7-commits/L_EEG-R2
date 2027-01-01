@@ -301,7 +301,7 @@ export const GlslViewport: React.FC<GlslViewportProps> = ({ state, onFrameTeleme
       )}
 
       {/* Subtle corner hint for orbital drag */}
-      <div className="pointer-events-none absolute bottom-3 left-3 hidden md:flex items-center gap-3 rounded-lg border border-[#1E293B] bg-[#05070B]/75 px-3 py-1.5 text-[11px] text-[#94A3B8] backdrop-blur-sm">
+      <div className="pointer-events-none absolute bottom-3 left-3 hidden max-w-[calc(100%-1.5rem)] items-center gap-3 overflow-hidden whitespace-nowrap rounded-lg border border-[#1E293B] bg-[#05070B]/75 px-3 py-1.5 text-[11px] text-[#94A3B8] backdrop-blur-sm lg:flex">
         <span className="font-display font-semibold tracking-wider text-[#00F3FF]">
           {state.activeShader.replace('_', ' ').toUpperCase()}
         </span>

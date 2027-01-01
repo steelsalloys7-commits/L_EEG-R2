@@ -13,9 +13,22 @@
  */
 
 import {
-  clampTrimOffsetHz,
+  clampTargetToModeBounds,
+  type ProbeContinuityState,
+  type ProbeModeId,
   type WaveProbeSynthTarget,
 } from '../../shared/waveProbeContract';
+import {
+  createDeviceLease,
+  createProbeScratch,
+  createSeededPinkGenerator,
+  createWindowCursor,
+  resetProbeState,
+  revokeDeviceLease,
+  type DeviceLease,
+  type ProbeResetMarker,
+  type ProbeResetReason,
+} from '../../shared/probeLeaseDsp';
 
 export type AudioSourceMode = 'OFF' | 'SYNTH' | 'MIC' | 'FILE';
 
@@ -64,6 +77,7 @@ export interface AudioSynthLockOptions {
   trimOffsetHz: number; // strictly clamped to [-8, +8] Hz
   monitorEnabled: boolean;
   monitorGain: number; // 0..0.45
+  probeMode?: ProbeModeId; // optional additive mode bound enforcement
 }
 
 export const DEFAULT_AUDIO_BANDS: ReadonlyArray<{
@@ -132,6 +146,9 @@ export interface AudioEngineDiagnostics {
   baseLatencyMs: number | null;
   outputLatencyMs: number | null;
   mode: AudioSourceMode;
+  boundClamped?: boolean;
+  convergenceErrorHz?: number;
+  continuityState?: ProbeContinuityState;
 }
 
 export interface AudioTelemetryEngine {
@@ -152,6 +169,10 @@ export interface AudioTelemetryEngine {
   getSource: () => AudioSourceMode;
   getDiagnostics: () => AudioEngineDiagnostics;
   getFileState: () => { name: string | null; playing: boolean; currentTime: number; duration: number };
+  // Optional additive lease/teardown hooks (preserve backward compatibility)
+  bindLease?: (lease: DeviceLease) => void;
+  revokeLease?: (reason?: ProbeResetReason) => ProbeResetMarker;
+  getLastResetMarker?: () => ProbeResetMarker | null;
 }
 
 export function createAudioTelemetryEngine(fftSize = 2048): AudioTelemetryEngine {
@@ -201,7 +222,51 @@ export function createAudioTelemetryEngine(fftSize = 2048): AudioTelemetryEngine
   let mode: AudioSourceMode = 'OFF';
   let timeBuf: Float32Array<ArrayBuffer> = new Float32Array(new ArrayBuffer(fftSize * 4));
   let freqByteBuf: Uint8Array<ArrayBuffer> = new Uint8Array(new ArrayBuffer((fftSize / 2) * 1));
+  // Pre-allocated hot-path arrays to avoid per-frame allocations in sample()
+  const waveformBuf: number[] = new Array(128).fill(0);
+  const spectrumBuf: number[] = new Array(64).fill(0);
   const peakHolds = DEFAULT_AUDIO_BANDS.map(() => 0);
+
+  // Lease-scoped DSP scratch, pink noise taps, and explicit reset marker
+  let activeLease: DeviceLease = createDeviceLease('web-audio-local-0', 'web-audio-local', 0, 0);
+  const dspScratch = createProbeScratch(fftSize);
+  const dspPinkGen = createSeededPinkGenerator(0x51a7beef);
+  let dspCursor = createWindowCursor(fftSize, fftSize * 4, Math.max(16, Math.floor(fftSize / 4)), 'unmixed');
+  let resetSeq = 0;
+  let lastResetMarker: ProbeResetMarker | null = null;
+  let waveformSwapTimer: number | null = null;
+  let lastBoundClamped = false;
+  let lastConvergenceErrorHz = 0;
+  let lastContinuityState: ProbeContinuityState = 'HOLDING';
+
+  const clearWaveformSwapTimer = () => {
+    if (waveformSwapTimer !== null && typeof window !== 'undefined') {
+      window.clearTimeout(waveformSwapTimer);
+      waveformSwapTimer = null;
+    }
+  };
+
+  const emitReset = (reason: ProbeResetReason): ProbeResetMarker => {
+    clearWaveformSwapTimer();
+    resetSeq += 1;
+    const { cursor, marker } = resetProbeState(
+      dspScratch,
+      dspPinkGen,
+      null,
+      dspCursor,
+      activeLease,
+      reason,
+      resetSeq
+    );
+    dspCursor = cursor;
+    lastResetMarker = marker;
+    lastBoundClamped = false;
+    lastConvergenceErrorHz = 0;
+    lastContinuityState = reason === 'lease_revoked' ? 'REVOKED' : 'HOLDING';
+    waveformBuf.fill(0);
+    spectrumBuf.fill(0);
+    return marker;
+  };
 
   const createSoftClipCurve = (samples = 2048): Float32Array<ArrayBuffer> => {
     const curve = new Float32Array(new ArrayBuffer(samples * 4));
@@ -388,6 +453,7 @@ export function createAudioTelemetryEngine(fftSize = 2048): AudioTelemetryEngine
     for (let i = 0; i < peakHolds.length; i += 1) {
       peakHolds[i] = 0;
     }
+    emitReset(keepFileElement ? 'device_switch' : 'stop');
     mode = 'OFF';
   };
 
@@ -398,31 +464,42 @@ export function createAudioTelemetryEngine(fftSize = 2048): AudioTelemetryEngine
     monitorGainNode.gain.setTargetAtTime(clamped, ctx.currentTime, 0.05);
   };
 
-  const computeListeningGraphParams = (target: WaveProbeSynthTarget, trimOffsetHz: number) => {
-    const safeTrim = clampTrimOffsetHz(trimOffsetHz);
-    const carrierHz = Math.max(60, Math.min(1200, target.carrierHz + safeTrim));
-    const beatHz = Math.max(1.0, Math.min(50.0, target.beatHz));
+  const computeListeningGraphParams = (
+    target: WaveProbeSynthTarget,
+    trimOffsetHz: number,
+    probeMode: ProbeModeId = 'DELIBERATE'
+  ) => {
+    // Enforce exact shared mode bounds (carrier, binaural L/R split, cutoff, Q, waveform)
+    const bounded = clampTargetToModeBounds(target, probeMode, trimOffsetHz);
     const l = target.listening;
 
-    const leftHz = Math.max(40, Math.min(1600, l.leftHz + safeTrim));
-    const rightHz = Math.max(40, Math.min(1600, l.rightHz + safeTrim));
+    const carrierHz = bounded.carrierHz;
+    const beatHz = bounded.beatHz;
+    const leftHz = bounded.leftHz;
+    const rightHz = bounded.rightHz;
     const subHz = Math.max(40, Math.min(600, carrierHz / 2));
     const shimmerHz = Math.min(12000, carrierHz * 1.5 + beatHz * 0.25);
 
-    const width = Math.max(0, Math.min(1, l.stereoWidth));
-    const panRateHz = Math.max(0.02, Math.min(1.5, l.panRateHz));
+    const width = Math.max(0, Math.min(1, Number.isFinite(l.stereoWidth) ? l.stereoWidth : 0.72));
+    const panRateHz = Math.max(0.02, Math.min(1.5, Number.isFinite(l.panRateHz) ? l.panRateHz : 0.08));
     const panDepth = Math.max(0, Math.min(0.9, width * 0.8));
 
     // Conservative gain staging keeps summed oscillators + pulse LFO well below unity
-    const subLevel = Math.max(0, Math.min(0.22, l.subAnchorGain * 0.42));
-    const shimmerLevel = Math.max(0, Math.min(0.18, l.shimmerMix * target.harmonicMix * 0.48));
-    const modDepth = Math.max(0.02, Math.min(0.24, l.isochronicPulseDepth * 0.55));
+    const subLevel = Math.max(0, Math.min(0.22, (Number.isFinite(l.subAnchorGain) ? l.subAnchorGain : 0.14) * 0.42));
+    const shimmerLevel = Math.max(
+      0,
+      Math.min(0.18, (Number.isFinite(l.shimmerMix) ? l.shimmerMix : 0.1) * (Number.isFinite(target.harmonicMix) ? target.harmonicMix : 0.25) * 0.48)
+    );
+    const modDepth = Math.max(0.02, Math.min(0.24, (Number.isFinite(l.isochronicPulseDepth) ? l.isochronicPulseDepth : 0.12) * 0.55));
     const pulseBase = Math.max(0.35, 0.84 - modDepth);
 
-    const cutoffHz = Math.max(180, Math.min(8000, l.filterCutoffHz));
-    // Cap resonant Q to prevent narrow-band gain spikes from clipping the filter
-    const filterQ = Math.max(0.5, Math.min(2.6, l.filterQ));
-    const perceptualLinear = Math.pow(10, Math.max(-18, Math.min(0, l.perceptualTrimDb)) / 20);
+    const cutoffHz = bounded.filterCutoffHz;
+    const filterQ = bounded.filterQ;
+    const perceptualLinear = Math.pow(10, bounded.perceptualTrimDb / 20);
+
+    lastBoundClamped = bounded.wasClamped;
+    lastConvergenceErrorHz = bounded.convergenceErrorHz;
+    lastContinuityState = bounded.wasClamped ? 'CONVERGING' : 'LOCKED';
 
     return {
       leftHz,
@@ -440,17 +517,18 @@ export function createAudioTelemetryEngine(fftSize = 2048): AudioTelemetryEngine
       cutoffHz,
       filterQ,
       perceptualLinear,
+      waveform: bounded.waveform,
     };
   };
 
   const startSynth = async (opts: AudioSynthLockOptions) => {
     teardownSource();
     const { ctx: audioCtx, analyser: node } = await ensureContext();
-    const p = computeListeningGraphParams(opts.target, opts.trimOffsetHz);
+    const p = computeListeningGraphParams(opts.target, opts.trimOffsetHz, opts.probeMode ?? 'DELIBERATE');
 
     // Stereo binaural carrier pair (headroom-staged so L+R+sub+shimmer stay clean)
     const leftOsc = audioCtx.createOscillator();
-    leftOsc.type = opts.target.waveform;
+    leftOsc.type = p.waveform;
     leftOsc.frequency.value = p.leftHz;
     const lGain = audioCtx.createGain();
     lGain.gain.value = 0.24;
@@ -458,7 +536,7 @@ export function createAudioTelemetryEngine(fftSize = 2048): AudioTelemetryEngine
     lPan.pan.value = -p.width;
 
     const rightOsc = audioCtx.createOscillator();
-    rightOsc.type = opts.target.waveform;
+    rightOsc.type = p.waveform;
     rightOsc.frequency.value = p.rightHz;
     const rGain = audioCtx.createGain();
     rGain.gain.value = 0.24;
@@ -609,34 +687,55 @@ export function createAudioTelemetryEngine(fftSize = 2048): AudioTelemetryEngine
       return;
     }
     const now = ctx.currentTime;
-    const tc = Math.max(0.08, Math.min(0.8, opts.target.synthGlideSec || 0.14));
-    const p = computeListeningGraphParams(opts.target, opts.trimOffsetHz);
+    const tc = Math.max(0.08, Math.min(0.8, Number.isFinite(opts.target.synthGlideSec) ? opts.target.synthGlideSec : 0.14));
+    const p = computeListeningGraphParams(opts.target, opts.trimOffsetHz, opts.probeMode ?? 'DELIBERATE');
 
-    if (oscLeft.type !== opts.target.waveform) {
-      oscLeft.type = opts.target.waveform;
+    const safeTarget = (param: AudioParam, value: number) => {
+      if (Number.isFinite(value)) {
+        param.setTargetAtTime(value, now, tc);
+      }
+    };
+
+    // Click-free waveform swap: briefly dip synthFadeGain before switching oscillator shape
+    if (oscLeft.type !== p.waveform || oscRight.type !== p.waveform) {
+      const targetLeft = oscLeft;
+      const targetRight = oscRight;
+      const targetFade = synthFadeGain;
+      const nextWave = p.waveform;
+      clearWaveformSwapTimer();
+      if (targetFade) {
+        targetFade.gain.setTargetAtTime(0.08, now, 0.008);
+      }
+      waveformSwapTimer = window.setTimeout(() => {
+        waveformSwapTimer = null;
+        if (oscLeft === targetLeft && oscRight === targetRight) {
+          targetLeft.type = nextWave;
+          targetRight.type = nextWave;
+          if (targetFade && ctx) {
+            targetFade.gain.setTargetAtTime(1, ctx.currentTime, 0.024);
+          }
+        }
+      }, 22);
     }
-    if (oscRight.type !== opts.target.waveform) {
-      oscRight.type = opts.target.waveform;
-    }
 
-    oscLeft.frequency.setTargetAtTime(p.leftHz, now, tc);
-    oscRight.frequency.setTargetAtTime(p.rightHz, now, tc);
-    oscSub.frequency.setTargetAtTime(p.subHz, now, tc);
-    oscHarmonic.frequency.setTargetAtTime(p.shimmerHz, now, tc);
-    oscBeat.frequency.setTargetAtTime(p.beatHz, now, tc);
-    oscPan.frequency.setTargetAtTime(p.panRateHz, now, tc);
+    safeTarget(oscLeft.frequency, p.leftHz);
+    safeTarget(oscRight.frequency, p.rightHz);
+    safeTarget(oscSub.frequency, p.subHz);
+    safeTarget(oscHarmonic.frequency, p.shimmerHz);
+    safeTarget(oscBeat.frequency, p.beatHz);
+    safeTarget(oscPan.frequency, p.panRateHz);
 
-    leftPanner.pan.setTargetAtTime(-p.width, now, tc);
-    rightPanner.pan.setTargetAtTime(p.width, now, tc);
-    panDepthGain.gain.setTargetAtTime(p.panDepth, now, tc);
-    subGain.gain.setTargetAtTime(p.subLevel, now, tc);
-    harmonicGain.gain.setTargetAtTime(p.shimmerLevel, now, tc);
-    pulseGain.gain.setTargetAtTime(p.pulseBase, now, tc);
-    beatDepthGain.gain.setTargetAtTime(p.modDepth, now, tc);
+    safeTarget(leftPanner.pan, -p.width);
+    safeTarget(rightPanner.pan, p.width);
+    safeTarget(panDepthGain.gain, p.panDepth);
+    safeTarget(subGain.gain, p.subLevel);
+    safeTarget(harmonicGain.gain, p.shimmerLevel);
+    safeTarget(pulseGain.gain, p.pulseBase);
+    safeTarget(beatDepthGain.gain, p.modDepth);
 
-    warmthFilter.frequency.setTargetAtTime(p.cutoffHz, now, tc);
-    warmthFilter.Q.setTargetAtTime(p.filterQ, now, tc);
-    perceptualGain.gain.setTargetAtTime(p.perceptualLinear, now, tc);
+    safeTarget(warmthFilter.frequency, p.cutoffHz);
+    safeTarget(warmthFilter.Q, p.filterQ);
+    safeTarget(perceptualGain.gain, p.perceptualLinear);
 
     setMonitor(opts.monitorEnabled, opts.monitorGain);
   };
@@ -768,6 +867,7 @@ export function createAudioTelemetryEngine(fftSize = 2048): AudioTelemetryEngine
       sourceNode = null;
       mode = 'OFF';
       for (let i = 0; i < peakHolds.length; i += 1) peakHolds[i] = 0;
+      emitReset('stop');
       setMonitor(false, 0);
 
       window.setTimeout(() => {
@@ -814,6 +914,7 @@ export function createAudioTelemetryEngine(fftSize = 2048): AudioTelemetryEngine
     masterLimiter = null;
     softClipper = null;
     monitorGainNode = null;
+    emitReset('dispose');
   };
 
   const sample = (): AudioTelemetryFrame => {
@@ -894,13 +995,11 @@ export function createAudioTelemetryEngine(fftSize = 2048): AudioTelemetryEngine
       };
     });
 
-    const waveform: number[] = new Array(128);
     const waveStep = n / 128;
     for (let i = 0; i < 128; i += 1) {
-      waveform[i] = timeBuf[Math.floor(i * waveStep)] ?? 0;
+      waveformBuf[i] = timeBuf[Math.floor(i * waveStep)] ?? 0;
     }
 
-    const spectrum: number[] = new Array(64);
     const minFreq = 24;
     const maxFreq = Math.min(16000, nyquist);
     const ratio = maxFreq / minFreq;
@@ -914,7 +1013,7 @@ export function createAudioTelemetryEngine(fftSize = 2048): AudioTelemetryEngine
         const val = (freqByteBuf[b] ?? 0) / 255;
         if (val > best) best = val;
       }
-      spectrum[i] = best;
+      spectrumBuf[i] = best;
     }
 
     return {
@@ -930,8 +1029,8 @@ export function createAudioTelemetryEngine(fftSize = 2048): AudioTelemetryEngine
       clipping: peak >= 0.98,
       timestampMs: Date.now(),
       bands,
-      waveform,
-      spectrum,
+      waveform: waveformBuf,
+      spectrum: spectrumBuf,
     };
   };
 
@@ -958,6 +1057,9 @@ export function createAudioTelemetryEngine(fftSize = 2048): AudioTelemetryEngine
           ? Number((((ctx as AudioContext & { outputLatency?: number }).outputLatency ?? 0) * 1000).toFixed(2))
           : null,
       mode,
+      boundClamped: lastBoundClamped,
+      convergenceErrorHz: lastConvergenceErrorHz,
+      continuityState: lastContinuityState,
     }),
     getFileState: () => ({
       name: fileName,
@@ -965,6 +1067,18 @@ export function createAudioTelemetryEngine(fftSize = 2048): AudioTelemetryEngine
       currentTime: audioEl?.currentTime ?? 0,
       duration: audioEl && Number.isFinite(audioEl.duration) ? audioEl.duration : 0,
     }),
+    bindLease: (lease: DeviceLease) => {
+      if (activeLease.deviceId !== lease.deviceId || activeLease.sessionEpoch !== lease.sessionEpoch) {
+        emitReset('device_switch');
+      }
+      activeLease = { ...lease };
+    },
+    revokeLease: (reason: ProbeResetReason = 'lease_revoked') => {
+      const marker = emitReset(reason);
+      activeLease = revokeDeviceLease(activeLease);
+      return marker;
+    },
+    getLastResetMarker: () => lastResetMarker,
   };
 }
 

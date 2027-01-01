@@ -15,7 +15,8 @@
     "lint:server": "tsc -p tsconfig.server.json --noEmit",
     "lint": "tsc --noEmit && tsc -p tsconfig.server.json --noEmit",
     "check:server": "node scripts/ci_server_smoke.mjs",
-    "verify": "npm run lint && npm run build && npm run check:server"
+    "test:probe": "node --import tsx scripts/test_probe_lease_dsp.mjs",
+    "verify": "npm run lint && npm run build && npm run test:probe && npm run check:server"
   },
   "dependencies": {
     "@types/express": "^5.0.6",

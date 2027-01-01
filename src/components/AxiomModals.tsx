@@ -41,7 +41,7 @@ const ModalShell: React.FC<ModalShellProps> = ({
       className={`flex max-h-[90vh] w-full ${maxWidthClass} flex-col overflow-hidden rounded-2xl border border-[#1E293B] bg-[#0C1322] shadow-2xl`}
       onClick={(e) => e.stopPropagation()}
     >
-      <div className="flex items-start justify-between gap-3 border-b border-[#1E293B] px-5 py-3.5">
+      <div className="flex shrink-0 items-start justify-between gap-3 border-b border-[#1E293B] px-5 py-3.5">
         <div className="min-w-0">
           <h2 className="font-display text-sm font-bold tracking-wider text-[#E2E8F0]">{title}</h2>
           {subtitle && <p className="mt-0.5 text-[11px] text-[#94A3B8]">{subtitle}</p>}
@@ -55,7 +55,7 @@ const ModalShell: React.FC<ModalShellProps> = ({
           <X className="h-4 w-4" />
         </button>
       </div>
-      <div className="overflow-y-auto p-5">{children}</div>
+      <div className="min-h-0 flex-1 overflow-y-auto p-5">{children}</div>
     </div>
   </div>
 );

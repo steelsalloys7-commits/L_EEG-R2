@@ -9,6 +9,7 @@ import android.os.Build
 import android.os.Bundle
 import android.speech.SpeechRecognizer
 import android.util.TypedValue
+import android.view.WindowInsets
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
@@ -77,7 +78,7 @@ class MainActivity : Activity() {
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(Color.parseColor("#050711"))
-            setPadding(pad, dp(40), pad, pad)
+            setPadding(pad, pad, pad, pad)
         }
 
         root.addView(makeText("L_EEG-R2 Native Foundation", 20f, "#67E8F9", Typeface.DEFAULT_BOLD))
@@ -102,10 +103,35 @@ class MainActivity : Activity() {
 
         root.addView(makeText(details.trimEnd(), 12f, "#E2E8F0", Typeface.MONOSPACE, topMargin = 20))
 
-        setContentView(ScrollView(this).apply {
+        val scrollView = ScrollView(this).apply {
+            isFillViewport = true
             setBackgroundColor(Color.parseColor("#050711"))
+            setOnApplyWindowInsetsListener { _, insets ->
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    val safe = insets.getInsets(
+                        WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout(),
+                    )
+                    root.setPadding(
+                        pad + safe.left,
+                        pad + safe.top,
+                        pad + safe.right,
+                        pad + safe.bottom,
+                    )
+                } else {
+                    @Suppress("DEPRECATION")
+                    root.setPadding(
+                        pad + insets.systemWindowInsetLeft,
+                        pad + insets.systemWindowInsetTop,
+                        pad + insets.systemWindowInsetRight,
+                        pad + insets.systemWindowInsetBottom,
+                    )
+                }
+                insets
+            }
             addView(root)
-        })
+        }
+        setContentView(scrollView)
+        scrollView.requestApplyInsets()
     }
 
     private fun makeText(

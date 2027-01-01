@@ -56,7 +56,7 @@ export const LatticeProcessingOverlay: React.FC<LatticeProcessingOverlayProps> =
       role={status.mode === 'ambient' ? 'dialog' : 'status'}
       aria-live="polite"
       aria-label={status.title}
-      className="lattice-fade-in fixed inset-0 z-50 h-screen w-screen overflow-hidden bg-[#050711] select-none"
+      className="lattice-fade-in fixed inset-0 z-50 h-dvh w-full overflow-hidden bg-[#050711] select-none"
     >
       {/* Full-bleed interactive Sub-Threshold Lattice II mesh */}
       <SubThresholdLatticeCanvas

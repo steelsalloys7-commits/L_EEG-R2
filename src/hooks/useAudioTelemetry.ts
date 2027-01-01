@@ -1,11 +1,22 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   clampTrimOffsetHz,
+  DEFAULT_PROBE_PERSONALIZATION,
+  sanitizeProbePersonalization,
   type ListeningProfileId,
+  type ProbeContinuityState,
   type ProbeModeId,
+  type ProbePersonalization,
   type WaveProbeSnapshot,
   type WaveRoundId,
 } from '../../shared/waveProbeContract';
+import {
+  shouldQuarantineTelemetryFrame,
+  shouldResetSeqForNewBoot,
+  type DeviceLease,
+  type LeaseState,
+  type ProbeLifecycleState,
+} from '../../shared/probeLeaseDsp';
 import {
   AudioSourceMode,
   AudioTelemetryEngine,
@@ -19,9 +30,9 @@ import {
   isMicCaptureSupported,
   isWebAudioSupported,
 } from '../services/audioTelemetryService';
-import { probeUrl } from '../services/probeEndpoint';
 
 export const MAX_AUDIO_HISTORY_SAMPLES = 180;
+const PERSONALIZATION_STORAGE_KEY = 'sy4-probe-personalization-v1';
 
 export type ProbeConnectionStatus = 'CONNECTING' | 'LIVE' | 'OFFLINE';
 
@@ -36,7 +47,14 @@ export interface AudioTelemetryController {
   probeStatus: ProbeConnectionStatus;
   probeState: WaveProbeSnapshot | null;
   probeError: string | null;
+  // Additive three-state lease & lifecycle separation (zero breaking renames)
+  assignedDeviceId: string | null;
+  leaseState: LeaseState;
+  probeLifecycleState: ProbeLifecycleState;
+  continuityState: ProbeContinuityState;
+  quarantinedFrames: number;
   trimOffsetHz: number; // clamped strictly to [-8, +8] Hz
+  personalization: ProbePersonalization;
   // User-permitted monitor & micro-trim controls
   monitorEnabled: boolean;
   monitorGain: number;
@@ -45,6 +63,8 @@ export interface AudioTelemetryController {
   webAudioOk: boolean;
   micOk: boolean;
   setTrimOffsetHz: (hz: number) => void;
+  setPersonalization: (patch: Partial<ProbePersonalization>) => void;
+  resetPersonalization: () => void;
   setMonitorEnabled: (enabled: boolean) => void;
   toggleMonitor: () => void;
   setMonitorGain: (gain: number) => void;
@@ -91,9 +111,29 @@ export function useAudioTelemetry(): AudioTelemetryController {
   const [probeStatus, setProbeStatus] = useState<ProbeConnectionStatus>('CONNECTING');
   const [probeState, setProbeState] = useState<WaveProbeSnapshot | null>(null);
   const [probeError, setProbeError] = useState<string | null>(null);
+  const [assignedDeviceId, setAssignedDeviceId] = useState<string | null>(null);
+  const [leaseState, setLeaseState] = useState<LeaseState>('idle');
+  const [probeLifecycleState, setProbeLifecycleState] = useState<ProbeLifecycleState>('stopped');
+  const [continuityState, setContinuityState] = useState<ProbeContinuityState>('HOLDING');
+  const [quarantinedFrames, setQuarantinedFrames] = useState<number>(0);
 
-  // Strictly bounded user trim + monitor state (synth starts silently muted)
+  const lastSeqRef = useRef<number>(0);
+  const lastBootIdRef = useRef<string | null>(null);
+  const lastFrameAtMsRef = useRef<number>(0);
+  const activeLeaseRef = useRef<DeviceLease | null>(null);
+
+  // Strictly bounded user trim + personalization + monitor state (synth starts silently muted)
   const [trimOffsetHz, setTrimOffsetHzState] = useState<number>(0);
+  const [personalization, setPersonalizationState] = useState<ProbePersonalization>(() => {
+    if (typeof window === 'undefined') return { ...DEFAULT_PROBE_PERSONALIZATION };
+    try {
+      const raw = window.localStorage.getItem(PERSONALIZATION_STORAGE_KEY);
+      if (!raw) return { ...DEFAULT_PROBE_PERSONALIZATION };
+      return sanitizeProbePersonalization(JSON.parse(raw) as Partial<ProbePersonalization>);
+    } catch {
+      return { ...DEFAULT_PROBE_PERSONALIZATION };
+    }
+  });
   const [monitorEnabled, setMonitorEnabled] = useState<boolean>(false);
   const [monitorGain, setMonitorGain] = useState<number>(0.12);
 
@@ -107,11 +147,14 @@ export function useAudioTelemetry(): AudioTelemetryController {
   // Keep latest values accessible inside SSE handler without tearing down EventSource
   const sourceRef = useRef<AudioSourceMode>('OFF');
   const trimRef = useRef<number>(0);
+  const personalizationRef = useRef<ProbePersonalization>(personalization);
+  const personalizationTimerRef = useRef<number | null>(null);
   const monitorEnabledRef = useRef<boolean>(false);
   const monitorGainRef = useRef<number>(0.12);
 
   sourceRef.current = source;
   trimRef.current = trimOffsetHz;
+  personalizationRef.current = personalization;
   monitorEnabledRef.current = monitorEnabled;
   monitorGainRef.current = monitorGain;
 
@@ -140,26 +183,84 @@ export function useAudioTelemetry(): AudioTelemetryController {
     let es: EventSource | null = null;
     let reconnectTimer: number | null = null;
     let connected = false;
-    let lastEventAt = Date.now();
-    const STALE_MS = 5000; // 20 server ticks at 250 ms
-    const WATCHDOG_MS = 2000;
 
-    const applySnapshot = (snap: WaveProbeSnapshot) => {
+    const applySnapshot = (snap: WaveProbeSnapshot, fromBootstrapFetch = false) => {
       if (disposed) return;
-      // Drop out-of-order or stale backlog frames (e.g. burst after screen-off)
-      const prev = latestProbeSnapRef.current;
-      if (prev && Date.parse(snap.updatedAtIso) < Date.parse(prev.updatedAtIso)) return;
-      lastEventAt = Date.now();
+
+      // On server restart (distinct bootId), reset seq/lease tracking cleanly without
+      // weakening replay/duplicate quarantine within the same server boot.
+      if (fromBootstrapFetch && shouldResetSeqForNewBoot(lastBootIdRef.current, snap.bootId)) {
+        lastSeqRef.current = 0;
+        activeLeaseRef.current = null;
+      }
+
+      // Quarantine frames with missing leaseId, non-monotonic seq, or stale epoch/device
+      if (snap.telemetryFrame) {
+        const verdict = shouldQuarantineTelemetryFrame(
+          lastSeqRef.current,
+          activeLeaseRef.current,
+          snap.telemetryFrame
+        );
+        if (verdict.quarantined) {
+          setQuarantinedFrames((prev) => prev + 1);
+          if (verdict.reason === 'LEASE_EPOCH_MISMATCH' || verdict.reason === 'LEASE_DEVICE_MISMATCH') {
+            setLeaseState('stale');
+            setContinuityState('DEGRADED');
+          }
+          return;
+        }
+        lastSeqRef.current = snap.telemetryFrame.seq;
+      }
+
+      if (snap.bootId) {
+        lastBootIdRef.current = snap.bootId;
+      }
+      lastFrameAtMsRef.current = Date.now();
+
+      if (snap.lease) {
+        const prevLease = activeLeaseRef.current;
+        if (!prevLease || snap.lease.sessionEpoch >= prevLease.sessionEpoch) {
+          activeLeaseRef.current = snap.lease;
+          setAssignedDeviceId(snap.lease.deviceId || null);
+          if (!snap.lease.active) {
+            setLeaseState('revoked');
+            setProbeLifecycleState('stopped');
+            setContinuityState('REVOKED');
+            engineRef.current?.revokeLease?.('lease_revoked');
+          } else {
+            setLeaseState('bound');
+            engineRef.current?.bindLease?.(snap.lease);
+            const cond = snap.cursor?.condition;
+            setProbeLifecycleState(
+              !snap.running
+                ? 'stopped'
+                : cond === 'raw_silence'
+                  ? 'silence_gate'
+                  : cond === 'pink_mix'
+                    ? 'pink_mix'
+                    : snap.calibration && !snap.calibration.valid
+                      ? 'calibrating'
+                      : 'armed'
+            );
+            setContinuityState(snap.continuityState ?? 'LOCKED');
+          }
+        }
+      } else if (snap.continuityState) {
+        setContinuityState(snap.continuityState);
+      }
+
       latestProbeSnapRef.current = snap;
       connected = true;
 
-      // Always push live DSP updates straight to the native Web Audio thread — even when hidden
-      if (sourceRef.current === 'SYNTH' && engineRef.current) {
+      // Push live DSP updates straight to Web Audio only while lease is active (fail-closed)
+      const leaseAllowsAudio = !snap.lease || snap.lease.active;
+      if (sourceRef.current === 'SYNTH' && engineRef.current && leaseAllowsAudio) {
         engineRef.current.applyProbeTarget({
           target: snap.target,
           trimOffsetHz: trimRef.current,
           monitorEnabled: monitorEnabledRef.current,
           monitorGain: monitorGainRef.current,
+          probeMode: snap.probeMode,
         });
       }
 
@@ -173,7 +274,6 @@ export function useAudioTelemetry(): AudioTelemetryController {
 
     const connect = () => {
       if (disposed) return;
-      lastEventAt = Date.now();
       if (reconnectTimer !== null) {
         window.clearTimeout(reconnectTimer);
         reconnectTimer = null;
@@ -182,26 +282,27 @@ export function useAudioTelemetry(): AudioTelemetryController {
       es = null;
       setProbeStatus((prev) => (prev === 'LIVE' ? 'LIVE' : 'CONNECTING'));
 
-      fetch(probeUrl('/api/wave-probe/state'), { cache: 'no-store' })
+      fetch('/api/wave-probe/state', { cache: 'no-store' })
         .then(async (res) => {
           if (!res.ok) throw new Error(`HTTP ${res.status}`);
           return (await res.json()) as WaveProbeSnapshot;
         })
-        .then(applySnapshot)
+        .then((snap) => applySnapshot(snap, true))
         .catch(() => {
           if (!disposed) {
             connected = false;
             setProbeStatus('OFFLINE');
-            setProbeError(`Backend wave probe unreachable (${probeUrl('/api/wave-probe/state')}).`);
+            setContinuityState((prev) => (prev === 'REVOKED' ? 'REVOKED' : 'HOLDING'));
+            setProbeError('Backend wave probe unreachable (/api/wave-probe/state).');
           }
         });
 
       try {
-        es = new EventSource(probeUrl('/api/wave-probe/stream'));
+        es = new EventSource('/api/wave-probe/stream');
         es.addEventListener('wave_round', (ev) => {
           try {
             const snap = JSON.parse((ev as MessageEvent<string>).data) as WaveProbeSnapshot;
-            applySnapshot(snap);
+            applySnapshot(snap, false);
           } catch {
             // Ignore malformed SSE tick
           }
@@ -210,6 +311,7 @@ export function useAudioTelemetry(): AudioTelemetryController {
           if (disposed) return;
           connected = false;
           setProbeStatus('OFFLINE');
+          setContinuityState((prev) => (prev === 'REVOKED' ? 'REVOKED' : 'HOLDING'));
           setProbeError('Backend wave probe SSE stream disconnected — retrying…');
           es?.close();
           es = null;
@@ -218,23 +320,15 @@ export function useAudioTelemetry(): AudioTelemetryController {
         };
       } catch {
         setProbeStatus('OFFLINE');
+        setContinuityState('DEGRADED');
         setProbeError('SSE unavailable in this browser context.');
       }
     };
 
-    // Zombie-stream guard: EventSource may stay "open" after screen-off or a network switch
-    // without firing onerror. If no snapshot arrives for STALE_MS, force a reconnect.
-    const checkStale = () => {
+    const checkFreshness = () => {
       if (disposed) return;
-      // The server sends no snapshots while paused, so silence is expected then.
-      if (latestProbeSnapRef.current?.running === false) {
-        lastEventAt = Date.now();
-        return;
-      }
-      if (Date.now() - lastEventAt > STALE_MS) {
-        connected = false;
-        setProbeStatus('OFFLINE');
-        setProbeError('Wave probe stream went quiet — reconnecting…');
+      const staleMs = Date.now() - lastFrameAtMsRef.current;
+      if (!connected || !es || (lastFrameAtMsRef.current > 0 && staleMs > 5000)) {
         connect();
       }
     };
@@ -245,7 +339,6 @@ export function useAudioTelemetry(): AudioTelemetryController {
         void engineRef.current?.ensureRunning();
       }
       if (!document.hidden) {
-        checkStale();
         if (latestProbeSnapRef.current) {
           setProbeState(latestProbeSnapRef.current);
           if (connected) {
@@ -253,18 +346,22 @@ export function useAudioTelemetry(): AudioTelemetryController {
             setProbeError(null);
           }
         }
-        if (!connected || !es) {
-          connect();
-        }
+        checkFreshness();
       }
     };
 
     const handleOnline = () => {
-      if (!disposed && !connected) connect();
+      if (!disposed) checkFreshness();
     };
 
+    // Detect silent half-open SSE sockets after browser sleep/wake
+    const watchdog = window.setInterval(() => {
+      if (!document.hidden) {
+        checkFreshness();
+      }
+    }, 4000);
+
     connect();
-    const watchdogId = window.setInterval(checkStale, WATCHDOG_MS);
     document.addEventListener('visibilitychange', handleVisibilityOrFocus);
     window.addEventListener('focus', handleVisibilityOrFocus);
     window.addEventListener('pageshow', handleVisibilityOrFocus);
@@ -273,7 +370,7 @@ export function useAudioTelemetry(): AudioTelemetryController {
     return () => {
       disposed = true;
       es?.close();
-      window.clearInterval(watchdogId);
+      window.clearInterval(watchdog);
       if (reconnectTimer !== null) window.clearTimeout(reconnectTimer);
       document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
       window.removeEventListener('focus', handleVisibilityOrFocus);
@@ -283,16 +380,19 @@ export function useAudioTelemetry(): AudioTelemetryController {
   }, []);
 
   // Re-apply bounded micro-trim & monitor settings immediately when user adjusts them
+  // (strictly gated on active non-revoked lease so revoked sessions cannot resume audio)
   useEffect(() => {
-    if (source === 'SYNTH' && probeState && engineRef.current) {
+    const leaseActive = leaseState !== 'revoked' && (!probeState?.lease || probeState.lease.active);
+    if (source === 'SYNTH' && probeState && engineRef.current && leaseActive) {
       engineRef.current.applyProbeTarget({
         target: probeState.target,
         trimOffsetHz,
         monitorEnabled,
         monitorGain,
+        probeMode: probeState.probeMode,
       });
     }
-  }, [source, probeState, trimOffsetHz, monitorEnabled, monitorGain]);
+  }, [source, probeState, trimOffsetHz, monitorEnabled, monitorGain, leaseState]);
 
   // Push monitor changes for local audio file playback (mic stays auto-muted)
   useEffect(() => {
@@ -382,21 +482,36 @@ export function useAudioTelemetry(): AudioTelemetryController {
     setErrorMsg(null);
     if (!engineRef.current) return;
 
-    // Fetch authoritative target strictly from backend before starting locked synth oscillators
-    let activeSnap = probeState;
-    if (!activeSnap) {
+    // Fetch authoritative target strictly from backend if missing, stale (>5s), or revoked
+    const isStale = lastFrameAtMsRef.current === 0 || Date.now() - lastFrameAtMsRef.current > 5000;
+    let activeSnap = latestProbeSnapRef.current ?? probeState;
+    if (!activeSnap || isStale || (activeSnap.lease && !activeSnap.lease.active)) {
       try {
-        const res = await fetch(probeUrl('/api/wave-probe/state'), { cache: 'no-store' });
+        const res = await fetch('/api/wave-probe/state', { cache: 'no-store' });
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         activeSnap = (await res.json()) as WaveProbeSnapshot;
+        if (shouldResetSeqForNewBoot(lastBootIdRef.current, activeSnap.bootId)) {
+          lastSeqRef.current = 0;
+          activeLeaseRef.current = null;
+        }
+        if (activeSnap.bootId) lastBootIdRef.current = activeSnap.bootId;
+        lastFrameAtMsRef.current = Date.now();
         setProbeState(activeSnap);
         setProbeStatus('LIVE');
         setProbeError(null);
       } catch {
         setProbeStatus('OFFLINE');
-        setErrorMsg(`Cannot start locked Synth: backend wave probe (${probeUrl('/api/wave-probe/state')}) is offline.`);
+        setContinuityState('HOLDING');
+        setErrorMsg('Cannot start locked Synth: backend wave probe (/api/wave-probe/state) is offline.');
         return;
       }
+    }
+
+    if (activeSnap.lease && !activeSnap.lease.active) {
+      setLeaseState('revoked');
+      setContinuityState('REVOKED');
+      setErrorMsg('Cannot start locked Synth: device lease is revoked.');
+      return;
     }
 
     try {
@@ -405,6 +520,7 @@ export function useAudioTelemetry(): AudioTelemetryController {
         trimOffsetHz,
         monitorEnabled,
         monitorGain,
+        probeMode: activeSnap.probeMode,
       });
       setSource('SYNTH');
       setFileName(null);
@@ -414,10 +530,10 @@ export function useAudioTelemetry(): AudioTelemetryController {
     }
   }, [probeState, trimOffsetHz, monitorEnabled, monitorGain]);
 
-  const postProbeCycle = useCallback(async (body: Record<string, string>) => {
+  const postProbeCycle = useCallback(async (body: Record<string, unknown>) => {
     setProbeError(null);
     try {
-      const res = await fetch(probeUrl('/api/wave-probe/cycle'), {
+      const res = await fetch('/api/wave-probe/cycle', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(body),
@@ -427,14 +543,21 @@ export function useAudioTelemetry(): AudioTelemetryController {
         throw new Error(errJson.error || `HTTP ${res.status}`);
       }
       const next = (await res.json()) as WaveProbeSnapshot;
+      if (next.telemetryFrame && next.telemetryFrame.seq > lastSeqRef.current) {
+        lastSeqRef.current = next.telemetryFrame.seq;
+      }
+      if (next.bootId) lastBootIdRef.current = next.bootId;
+      lastFrameAtMsRef.current = Date.now();
       setProbeState(next);
       setProbeStatus('LIVE');
-      if (sourceRef.current === 'SYNTH' && engineRef.current) {
+      if (next.continuityState) setContinuityState(next.continuityState);
+      if (sourceRef.current === 'SYNTH' && engineRef.current && (!next.lease || next.lease.active)) {
         engineRef.current.applyProbeTarget({
           target: next.target,
           trimOffsetHz: trimRef.current,
           monitorEnabled: monitorEnabledRef.current,
           monitorGain: monitorGainRef.current,
+          probeMode: next.probeMode,
         });
       }
     } catch (err) {
@@ -442,6 +565,59 @@ export function useAudioTelemetry(): AudioTelemetryController {
       setProbeError(message);
     }
   }, []);
+
+  const syncPersonalizationDebounced = useCallback(
+    (next: ProbePersonalization) => {
+      if (typeof window === 'undefined') return;
+      try {
+        window.localStorage.setItem(PERSONALIZATION_STORAGE_KEY, JSON.stringify(next));
+      } catch {
+        // Ignore storage quota errors in restricted browser contexts
+      }
+      if (personalizationTimerRef.current !== null) {
+        window.clearTimeout(personalizationTimerRef.current);
+      }
+      personalizationTimerRef.current = window.setTimeout(() => {
+        personalizationTimerRef.current = null;
+        void postProbeCycle({ action: 'set_personalization', personalization: next });
+      }, 90);
+    },
+    [postProbeCycle]
+  );
+
+  const setPersonalization = useCallback(
+    (patch: Partial<ProbePersonalization>) => {
+      setPersonalizationState((prev) => {
+        const next = sanitizeProbePersonalization(patch, prev);
+        personalizationRef.current = next;
+        syncPersonalizationDebounced(next);
+        return next;
+      });
+    },
+    [syncPersonalizationDebounced]
+  );
+
+  const resetPersonalization = useCallback(() => {
+    const next = { ...DEFAULT_PROBE_PERSONALIZATION };
+    personalizationRef.current = next;
+    setPersonalizationState(next);
+    syncPersonalizationDebounced(next);
+  }, [syncPersonalizationDebounced]);
+
+  useEffect(() => {
+    // Hydrate server with saved local personalization once probe becomes LIVE
+    if (probeStatus !== 'LIVE') return;
+    void postProbeCycle({
+      action: 'set_personalization',
+      personalization: personalizationRef.current,
+    });
+    return () => {
+      if (personalizationTimerRef.current !== null) {
+        window.clearTimeout(personalizationTimerRef.current);
+        personalizationTimerRef.current = null;
+      }
+    };
+  }, [probeStatus, postProbeCycle]);
 
   const advanceProbeRound = useCallback(
     () => postProbeCycle({ action: 'advance' }),
@@ -516,6 +692,7 @@ export function useAudioTelemetry(): AudioTelemetryController {
   const stop = useCallback(() => {
     engineRef.current?.stop();
     setSource('OFF');
+    setProbeLifecycleState('stopped');
     setFrame(EMPTY_TELEMETRY_FRAME);
     setFileName(null);
     setFilePlaying(false);
@@ -617,7 +794,13 @@ export function useAudioTelemetry(): AudioTelemetryController {
     probeStatus,
     probeState,
     probeError,
+    assignedDeviceId,
+    leaseState,
+    probeLifecycleState,
+    continuityState,
+    quarantinedFrames,
     trimOffsetHz,
+    personalization,
     monitorEnabled,
     monitorGain,
     fileName,
@@ -625,6 +808,8 @@ export function useAudioTelemetry(): AudioTelemetryController {
     webAudioOk,
     micOk,
     setTrimOffsetHz,
+    setPersonalization,
+    resetPersonalization,
     setMonitorEnabled,
     toggleMonitor,
     setMonitorGain,

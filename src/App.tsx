@@ -206,9 +206,9 @@ export function App() {
   };
 
   return (
-    <div className="flex h-screen w-screen flex-col overflow-hidden bg-[#050711] text-[#E2E8F0]">
+    <div className="flex h-full w-full flex-col overflow-hidden bg-[#050711] text-[#E2E8F0]">
       {/* Top HUD Command Bar */}
-      <header className="z-20 flex shrink-0 items-center justify-between gap-3 border-b border-slate-400/14 bg-[#090D1C]/72 px-3 py-2 backdrop-blur-md md:px-4">
+      <header className="z-20 flex shrink-0 min-w-0 items-center justify-between gap-3 border-b border-slate-400/14 bg-[#090D1C]/72 px-3 py-2 backdrop-blur-md md:px-4">
         <div className="flex min-w-0 items-center gap-3">
           <div className="flex items-center gap-2">
             <span className="h-2 w-2 rounded-full bg-cyan-300 shadow-[0_0_8px_rgba(103,232,249,0.75)]" aria-hidden="true" />
@@ -277,10 +277,12 @@ export function App() {
       </header>
 
       {/* Main Workspace: Full-bleed WebGL Viewport + Floating HUD Cockpit */}
-      <main className="relative flex flex-1 flex-col overflow-hidden md:block">
+      <main className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden md:block">
         <div
-          className={`relative w-full shrink-0 md:absolute md:inset-0 md:h-full ${
-            state.hudVisible ? 'h-[36vh] md:h-full' : 'flex-1 h-full'
+          className={`relative w-full md:absolute md:inset-0 md:h-full ${
+            state.hudVisible
+              ? 'h-[32dvh] min-h-[140px] max-h-[36dvh] shrink-0 md:min-h-0 md:max-h-none'
+              : 'min-h-0 flex-1 h-full'
           }`}
         >
           <GlslViewport
@@ -296,7 +298,7 @@ export function App() {
         {/* Floating Glassmorphic Cockpit Panel */}
         {state.hudVisible && (
           <aside
-            className={`glass-panel z-10 flex flex-1 flex-col overflow-hidden border-t border-slate-400/14 transition-[width] duration-200 md:absolute md:right-3 md:top-3 md:bottom-3 md:rounded-2xl ${
+            className={`glass-panel z-10 flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden border-t border-slate-400/14 transition-[width] duration-200 md:absolute md:right-3 md:top-3 md:bottom-3 md:max-w-[calc(100%-1.5rem)] md:rounded-2xl ${
               cockpitExpanded ? 'md:w-[min(860px,68vw)]' : 'md:w-[440px] lg:w-[480px]'
             }`}
           >
@@ -400,7 +402,7 @@ export function App() {
             />
 
             {/* Scrollable Active Tab Body */}
-            <div className="flex-1 overflow-y-auto overflow-x-hidden">
+            <div className="min-h-0 min-w-0 flex-1 overflow-y-auto overflow-x-hidden">
               {state.activeTab === 'TUNNEL' && (
                 <TunnelTab
                   state={state}

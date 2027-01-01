@@ -103,7 +103,7 @@ export const PresetExportModal: React.FC<PresetExportModalProps> = ({
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
-        <div className="flex items-center justify-between gap-3 border-b border-slate-400/14 px-5 py-3.5">
+        <div className="flex shrink-0 items-center justify-between gap-3 border-b border-slate-400/14 px-5 py-3.5">
           <div>
             <h2 className="font-display text-sm font-bold tracking-wider text-slate-100">
               Workspace Presets & Export Hub
@@ -123,7 +123,7 @@ export const PresetExportModal: React.FC<PresetExportModalProps> = ({
         </div>
 
         {/* Sub-nav */}
-        <div className="flex items-center gap-1 border-b border-slate-400/14 bg-[#050711]/55 px-5 py-2">
+        <div className="flex shrink-0 items-center gap-1 border-b border-slate-400/14 bg-[#050711]/55 px-5 py-2">
           <button
             type="button"
             onClick={() => setSection('PRESETS')}
@@ -151,7 +151,7 @@ export const PresetExportModal: React.FC<PresetExportModalProps> = ({
         </div>
 
         {/* Body */}
-        <div className="overflow-y-auto p-5">
+        <div className="min-h-0 flex-1 overflow-y-auto p-5">
           {section === 'PRESETS' && (
             <div className="space-y-4">
               {/* Built-in + Custom Preset Grid */}

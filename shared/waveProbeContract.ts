@@ -6,6 +6,14 @@
  * can all import this module directly without compilation mismatch.
  */
 
+import type {
+  CalibrationSnapshot,
+  DeviceLease,
+  ProbeResetMarker,
+  TelemetryFrameMeta,
+  WindowCursor,
+} from './probeLeaseDsp.ts';
+
 export type WaveBandKey = 'delta' | 'theta' | 'alpha' | 'beta' | 'gamma';
 
 export type ProbeSynthWaveform = 'sine' | 'triangle' | 'sawtooth';
@@ -164,6 +172,58 @@ export interface WaveProbeSnapshot {
   target: WaveProbeSynthTarget;
   bounds: WaveProbeLockBounds;
   history: WaveProbeHistoryEntry[];
+  // Additive fail-closed lease DSP telemetry (optional for backward compatibility)
+  bootId?: string;
+  continuityState?: ProbeContinuityState;
+  boundReport?: FrequencyBoundReport;
+  lease?: DeviceLease;
+  cursor?: WindowCursor;
+  calibration?: CalibrationSnapshot;
+  telemetryFrame?: TelemetryFrameMeta;
+  lastResetMarker?: ProbeResetMarker | null;
+  personalization?: ProbePersonalization;
+}
+
+export interface ProbePersonalization {
+  /** 0..100 — Harmonic richness, modulation depth, filter Q & stereo complexity */
+  complexityPct: number;
+  /** 0..100 — Controlled divergence away from the active round's nominal target */
+  goalDiversionPct: number;
+  /** -100..+100 — Diversion direction (-100 calmer/lower Hz, 0 balanced drift, +100 brighter/higher Hz) */
+  diversionBiasPct: number;
+  /** 0..100 — Convergence speed for server DSP & Web Audio glide smoothing */
+  adaptationRatePct: number;
+}
+
+export const DEFAULT_PROBE_PERSONALIZATION: ProbePersonalization = {
+  complexityPct: 35,
+  goalDiversionPct: 0,
+  diversionBiasPct: 0,
+  adaptationRatePct: 50,
+};
+
+export type ProbeContinuityState =
+  | 'LOCKED'
+  | 'CONVERGING'
+  | 'HOLDING'
+  | 'DEGRADED'
+  | 'REVOKED';
+
+export interface FrequencyBoundReport {
+  modeId: ProbeModeId;
+  carrierHz: number;
+  leftHz: number;
+  rightHz: number;
+  beatHz: number;
+  binauralSplitHz: number;
+  filterCutoffHz: number;
+  filterQ: number;
+  waveform: ProbeSynthWaveform;
+  perceptualTrimDb: number;
+  trimAppliedHz: number;
+  wasClamped: boolean;
+  clampedFields: string[];
+  convergenceErrorHz: number;
 }
 
 export const WAVE_BAND_META: ReadonlyArray<{
@@ -397,6 +457,30 @@ export function clampTrimOffsetHz(offsetHz: number): number {
   );
 }
 
+function clampFinite(value: unknown, fallback: number, min: number, max: number): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return fallback;
+  return Math.max(min, Math.min(max, Math.round(value)));
+}
+
+export function sanitizeProbePersonalization(
+  input: Partial<Record<keyof ProbePersonalization, unknown>> | null | undefined,
+  base: ProbePersonalization = DEFAULT_PROBE_PERSONALIZATION
+): ProbePersonalization {
+  const safeBase: ProbePersonalization = {
+    complexityPct: clampFinite(base.complexityPct, DEFAULT_PROBE_PERSONALIZATION.complexityPct, 0, 100),
+    goalDiversionPct: clampFinite(base.goalDiversionPct, DEFAULT_PROBE_PERSONALIZATION.goalDiversionPct, 0, 100),
+    diversionBiasPct: clampFinite(base.diversionBiasPct, DEFAULT_PROBE_PERSONALIZATION.diversionBiasPct, -100, 100),
+    adaptationRatePct: clampFinite(base.adaptationRatePct, DEFAULT_PROBE_PERSONALIZATION.adaptationRatePct, 0, 100),
+  };
+  if (!input || typeof input !== 'object') return safeBase;
+  return {
+    complexityPct: clampFinite(input.complexityPct, safeBase.complexityPct, 0, 100),
+    goalDiversionPct: clampFinite(input.goalDiversionPct, safeBase.goalDiversionPct, 0, 100),
+    diversionBiasPct: clampFinite(input.diversionBiasPct, safeBase.diversionBiasPct, -100, 100),
+    adaptationRatePct: clampFinite(input.adaptationRatePct, safeBase.adaptationRatePct, 0, 100),
+  };
+}
+
 export function isWaveRoundId(value: string): value is WaveRoundId {
   return WAVE_ROUND_PRESETS.some((p) => p.id === value);
 }
@@ -415,4 +499,131 @@ export function getProbeModeSpec(id: ProbeModeId): ProbeModeSpec {
 
 export function getListeningProfileSpec(id: ListeningProfileId): ListeningProfileSpec {
   return WAVE_LISTENING_PROFILES.find((p) => p.id === id) ?? WAVE_LISTENING_PROFILES[0];
+}
+
+/**
+ * Single source of truth for frequency, binaural-split, filter, and waveform bounds
+ * shared between the Express backend daemon and the browser Web Audio engine.
+ * Preserves the L/R binaural difference symmetrically whenever carrier clamps near a ceiling/floor.
+ */
+export function clampTargetToModeBounds(
+  target: WaveProbeSynthTarget,
+  modeId: ProbeModeId,
+  trimOffsetHz = 0
+): FrequencyBoundReport {
+  const mode = getProbeModeSpec(modeId);
+  const clampedFields: string[] = [];
+
+  const minCarrier = 60;
+  const maxCarrier = mode.maxCarrierHz;
+  const minBeat = 1.0;
+  const maxBeat = modeId === 'SLEEP' ? 8.0 : 44.0;
+  const minCutoff = 180;
+  const maxCutoff = mode.maxCutoffHz;
+  const minQ = 0.5;
+  const maxQ = 2.6;
+
+  const safeTrim = clampTrimOffsetHz(trimOffsetHz);
+  const rawCarrier = Number.isFinite(target.carrierHz) ? target.carrierHz + safeTrim : 136.1;
+  let carrierHz = rawCarrier;
+  if (carrierHz < minCarrier) {
+    carrierHz = minCarrier;
+    clampedFields.push('carrierHz');
+  } else if (carrierHz > maxCarrier) {
+    carrierHz = maxCarrier;
+    clampedFields.push('carrierHz');
+  }
+  const trimAppliedHz = Number((carrierHz - (Number.isFinite(target.carrierHz) ? target.carrierHz : carrierHz)).toFixed(2));
+
+  const rawBeat = Number.isFinite(target.beatHz) ? target.beatHz : 8.0;
+  let beatHz = rawBeat;
+  if (beatHz < minBeat) {
+    beatHz = minBeat;
+    clampedFields.push('beatHz');
+  } else if (beatHz > maxBeat) {
+    beatHz = maxBeat;
+    clampedFields.push('beatHz');
+  }
+
+  // Keep binaural L/R split symmetric around bounded carrier & never exceed mode ceiling
+  const rawSplit = Number.isFinite(target.listening.binauralSplitHz)
+    ? Math.max(0, Math.min(beatHz, target.listening.binauralSplitHz))
+    : 0;
+  const halfSplit = rawSplit / 2;
+  const minLeft = 40;
+  const maxRight = Math.min(1200, maxCarrier);
+  let leftHz = carrierHz - halfSplit;
+  let rightHz = carrierHz + halfSplit;
+  if (leftHz < minLeft) {
+    const shift = minLeft - leftHz;
+    leftHz += shift;
+    rightHz = Math.min(maxRight, rightHz + shift);
+    clampedFields.push('leftHz');
+  }
+  if (rightHz > maxRight) {
+    const shift = rightHz - maxRight;
+    rightHz -= shift;
+    leftHz = Math.max(minLeft, leftHz - shift);
+    clampedFields.push('rightHz');
+  }
+  const binauralSplitHz = Number(Math.max(0, rightHz - leftHz).toFixed(2));
+
+  const rawCutoff = Number.isFinite(target.listening.filterCutoffHz)
+    ? target.listening.filterCutoffHz
+    : 540;
+  let filterCutoffHz = Math.round(rawCutoff);
+  if (filterCutoffHz < minCutoff) {
+    filterCutoffHz = minCutoff;
+    clampedFields.push('filterCutoffHz');
+  } else if (filterCutoffHz > maxCutoff) {
+    filterCutoffHz = maxCutoff;
+    clampedFields.push('filterCutoffHz');
+  }
+
+  const rawQ = Number.isFinite(target.listening.filterQ) ? target.listening.filterQ : 1.0;
+  let filterQ = rawQ;
+  if (filterQ < minQ) {
+    filterQ = minQ;
+    clampedFields.push('filterQ');
+  } else if (filterQ > maxQ) {
+    filterQ = maxQ;
+    clampedFields.push('filterQ');
+  }
+
+  let waveform = target.waveform;
+  if (mode.forceSineWaveform && waveform !== 'sine') {
+    waveform = 'sine';
+    clampedFields.push('waveform');
+  }
+
+  const rawTrimDb = Number.isFinite(target.listening.perceptualTrimDb)
+    ? target.listening.perceptualTrimDb
+    : 0;
+  let perceptualTrimDb = rawTrimDb;
+  if (perceptualTrimDb < -18) {
+    perceptualTrimDb = -18;
+    clampedFields.push('perceptualTrimDb');
+  } else if (perceptualTrimDb > 0) {
+    perceptualTrimDb = 0;
+    clampedFields.push('perceptualTrimDb');
+  }
+
+  const convergenceErrorHz = Number(Math.abs(rawCarrier - carrierHz).toFixed(3));
+
+  return {
+    modeId,
+    carrierHz: Number(carrierHz.toFixed(2)),
+    leftHz: Number(leftHz.toFixed(2)),
+    rightHz: Number(rightHz.toFixed(2)),
+    beatHz: Number(beatHz.toFixed(2)),
+    binauralSplitHz,
+    filterCutoffHz,
+    filterQ: Number(filterQ.toFixed(2)),
+    waveform,
+    perceptualTrimDb: Number(perceptualTrimDb.toFixed(2)),
+    trimAppliedHz,
+    wasClamped: clampedFields.length > 0,
+    clampedFields,
+    convergenceErrorHz,
+  };
 }
