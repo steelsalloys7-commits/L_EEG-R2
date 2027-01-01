@@ -186,6 +186,9 @@ export function createAudioTelemetryEngine(fftSize = 2048): AudioTelemetryEngine
   let ctx: AudioContext | null = null;
   let analyser: AnalyserNode | null = null;
   let monitorGainNode: GainNode | null = null;
+  // Routing output through a media element makes Android treat it as media playback, so it survives screen-off
+  let bridgeDest: MediaStreamAudioDestinationNode | null = null;
+  let bridgeEl: HTMLAudioElement | null = null;
   let sourceNode: AudioNode | null = null;
 
   // Backend-governed stereo binaural & isochronic wave-round listening graph
@@ -339,7 +342,20 @@ export function createAudioTelemetryEngine(fftSize = 2048): AudioTelemetryEngine
       safetyPadGain.connect(masterLimiter);
       masterLimiter.connect(softClipper);
       softClipper.connect(monitorGainNode);
-      monitorGainNode.connect(ctx.destination);
+      try {
+        bridgeDest = ctx.createMediaStreamDestination();
+        bridgeEl = document.createElement('audio');
+        bridgeEl.setAttribute('playsinline', '');
+        bridgeEl.srcObject = bridgeDest.stream;
+        bridgeEl.onpause = () => {
+          if (mode !== 'OFF') void bridgeEl?.play().catch(() => {});
+        };
+        monitorGainNode.connect(bridgeDest);
+      } catch {
+        bridgeDest = null;
+        bridgeEl = null;
+        monitorGainNode.connect(ctx.destination);
+      }
 
       timeBuf = new Float32Array(new ArrayBuffer(analyser.fftSize * 4));
       freqByteBuf = new Uint8Array(new ArrayBuffer(analyser.frequencyBinCount));
@@ -360,7 +376,17 @@ export function createAudioTelemetryEngine(fftSize = 2048): AudioTelemetryEngine
         // Ignore transient resume errors when resuming from background lock
       }
     }
+    await playBridge();
     return { ctx, analyser: analyser!, monitor: monitorGainNode! };
+  };
+
+  const playBridge = async () => {
+    if (!bridgeEl || !bridgeEl.paused) return;
+    try {
+      await bridgeEl.play();
+    } catch {
+      // Autoplay blocked without a gesture; retried on next ensureRunning
+    }
   };
 
   const ensureRunning = async () => {
@@ -372,6 +398,7 @@ export function createAudioTelemetryEngine(fftSize = 2048): AudioTelemetryEngine
         // Safe no-op if OS audio session is temporarily locked
       }
     }
+    await playBridge();
   };
 
   const teardownSource = (keepFileElement = false) => {
@@ -1048,7 +1075,13 @@ export function createAudioTelemetryEngine(fftSize = 2048): AudioTelemetryEngine
 
   const dispose = () => {
     teardownSource();
-    for (const node of [safetyPadGain, masterLimiter, softClipper, analyser, monitorGainNode]) {
+    if (bridgeEl) {
+      bridgeEl.onpause = null;
+      bridgeEl.pause();
+      bridgeEl.srcObject = null;
+    }
+    bridgeEl = null;
+    for (const node of [safetyPadGain, masterLimiter, softClipper, analyser, monitorGainNode, bridgeDest]) {
       try {
         node?.disconnect();
       } catch {
@@ -1066,6 +1099,7 @@ export function createAudioTelemetryEngine(fftSize = 2048): AudioTelemetryEngine
     masterLimiter = null;
     softClipper = null;
     monitorGainNode = null;
+    bridgeDest = null;
     emitReset('dispose');
   };
 
