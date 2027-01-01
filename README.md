@@ -32,6 +32,8 @@ This repository maintains **two clearly separated tracks** side by side:
 
 ## Verification Commands
 
+📄 **[Download the step-by-step Termux / terminal guide (PDF)](https://github.com/steelsalloys7-commits/L_EEG-R2/raw/main/docs/wiki.pdf)**
+
 ### Web Application (root)
 
 ```bash
@@ -42,6 +44,7 @@ npm run build        # Builds production bundle into ./dist
 npm run test:probe   # Runs 16 automated DSP, lease, orbit, personalization & AV-sync checks
 npm run check:server # Runs Express wave-probe server smoke check
 npm run verify       # Runs lint + build + test:probe + check:server
+npm start            # Serves ./dist in production mode (run npm run build first)
 npm run preview      # Previews static production bundle
 ```
 
