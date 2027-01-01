@@ -91,6 +91,12 @@ oscHarm  (sine, 1.5*c+0.25*b)  --> harmGain (<=0.18)--> shimmerPanner (2x halo) 
 
 The monitor gain feeds a `MediaStreamAudioDestinationNode` played by a hidden `<audio>` element (`srcObject`), so Chrome Android treats output as media playback and keeps it alive with the screen off. The Media Session handlers provide lock-screen controls. `ensureRunning()` resumes the `AudioContext` and replays the element; an unexpected element `pause` while the engine is active is auto-resumed. If the bridge cannot be created, output falls back to `ctx.destination`.
 
+### Cross-Device Tuning
+
+- Soft-clipper oversampling is `'none'` on devices reporting `hardwareConcurrency <= 4`, else `'2x'`.
+- `navigator.audioSession.type = 'playback'` (iOS Safari 16.4+) ignores the silent switch and permits background audio.
+- `devicechange` (headphone/Bluetooth route switches) triggers `ensureRunning()`.
+
 ### Headroom & Anti-Crackle Budget
 
 | Stage | Control | Value / Cap | Purpose |

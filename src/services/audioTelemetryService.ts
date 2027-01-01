@@ -332,7 +332,20 @@ export function createAudioTelemetryEngine(fftSize = 2048): AudioTelemetryEngine
 
       softClipper = ctx.createWaveShaper();
       softClipper.curve = createSoftClipCurve(2048);
-      softClipper.oversample = '2x';
+      // Oversampling is CPU-heavy; skip it on low-core devices to avoid underruns
+      const cores = typeof navigator !== 'undefined' ? navigator.hardwareConcurrency : undefined;
+      softClipper.oversample = cores !== undefined && cores <= 4 ? 'none' : '2x';
+
+      // iOS Safari: 'playback' ignores the silent switch and allows background audio
+      try {
+        const session = (navigator as Navigator & { audioSession?: { type: string } }).audioSession;
+        if (session) session.type = 'playback';
+      } catch {
+        // audioSession unsupported
+      }
+
+      // Headphone/Bluetooth route changes can suspend output; re-arm playback
+      navigator.mediaDevices?.addEventListener?.('devicechange', onDeviceChange);
 
       monitorGainNode = ctx.createGain();
       monitorGainNode.gain.value = 0;
@@ -380,6 +393,10 @@ export function createAudioTelemetryEngine(fftSize = 2048): AudioTelemetryEngine
     return { ctx, analyser: analyser!, monitor: monitorGainNode! };
   };
 
+  const onDeviceChange = () => {
+    void ensureRunning();
+  };
+
   const playBridge = async () => {
     if (!bridgeEl || !bridgeEl.paused) return;
     try {
@@ -402,15 +419,8 @@ export function createAudioTelemetryEngine(fftSize = 2048): AudioTelemetryEngine
   };
 
   const teardownSource = (keepFileElement = false) => {
-    for (const osc of [oscLeft, oscRight, oscSub, oscHarmonic, oscBeat, oscPan]) {
-      try {
-        osc?.stop();
-      } catch {
-        // Ignore already stopped oscillator
-      }
-      osc?.disconnect();
-    }
-    for (const node of [
+    const oscs = [oscLeft, oscRight, oscSub, oscHarmonic, oscBeat, oscPan];
+    const nodes: Array<AudioNode | null> = [
       leftGain,
       rightGain,
       leftPanner,
@@ -429,12 +439,34 @@ export function createAudioTelemetryEngine(fftSize = 2048): AudioTelemetryEngine
       syncCalGain,
       limiter,
       synthFadeGain,
-    ]) {
-      try {
-        node?.disconnect();
-      } catch {
-        // Ignore disconnect edge cases
+    ];
+    const release = () => {
+      for (const osc of oscs) {
+        try {
+          osc?.stop();
+        } catch {
+          // Ignore already stopped oscillator
+        }
+        osc?.disconnect();
       }
+      for (const node of nodes) {
+        try {
+          node?.disconnect();
+        } catch {
+          // Ignore disconnect edge cases
+        }
+      }
+    };
+    // Hard-cutting a live synth graph clicks; fade first and release the detached nodes afterwards
+    if (synthFadeGain && ctx && ctx.state === 'running') {
+      try {
+        synthFadeGain.gain.setTargetAtTime(0, ctx.currentTime, 0.014);
+        window.setTimeout(release, 65);
+      } catch {
+        release();
+      }
+    } else {
+      release();
     }
     oscLeft = null;
     oscRight = null;
@@ -1075,6 +1107,7 @@ export function createAudioTelemetryEngine(fftSize = 2048): AudioTelemetryEngine
 
   const dispose = () => {
     teardownSource();
+    navigator.mediaDevices?.removeEventListener?.('devicechange', onDeviceChange);
     if (bridgeEl) {
       bridgeEl.onpause = null;
       bridgeEl.pause();
