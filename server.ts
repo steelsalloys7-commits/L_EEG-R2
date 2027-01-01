@@ -4,19 +4,24 @@ import { fileURLToPath } from 'node:url';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import {
   DEFAULT_PROBE_PERSONALIZATION,
+  DEFAULT_TWO_PHASE_SYNC,
   WAVE_PROBE_LOCK_BOUNDS,
   WAVE_ROUND_PRESETS,
   clampTargetToModeBounds,
+  evaluateTwoPhaseCalibration,
   getListeningProfileSpec,
   getProbeModeSpec,
   isListeningProfileId,
   isProbeModeId,
   isWaveRoundId,
   sanitizeProbePersonalization,
+  startTwoPhaseCalibration,
+  type AudioSyncModalityReason,
   type ListeningProfileId,
   type ProbeContinuityState,
   type ProbeModeId,
   type ProbePersonalization,
+  type TwoPhaseSyncCalibration,
   type WaveBandKey,
   type WaveBandWeights,
   type WaveProbeHistoryEntry,
@@ -106,6 +111,10 @@ interface ProbeState {
   currentCutoffHz: number;
   currentRefFreqHz: number;
   personalization: ProbePersonalization;
+  // 2-phase audio sync calibration across modality/settings transitions
+  syncCalibration: TwoPhaseSyncCalibration;
+  prevListeningProfile: ListeningProfileId;
+  prevModeId: ProbeModeId;
 }
 
 const initBand = getCalibrationBandForMode('DELIBERATE');
@@ -186,6 +195,9 @@ const probe: ProbeState = {
   currentCutoffHz: WAVE_ROUND_PRESETS[0].baseCutoffHz,
   currentRefFreqHz: 10.5,
   personalization: { ...DEFAULT_PROBE_PERSONALIZATION },
+  syncCalibration: { ...DEFAULT_TWO_PHASE_SYNC },
+  prevListeningProfile: 'CRYSTAL_AUTONOMOUS',
+  prevModeId: 'DELIBERATE',
 };
 
 function computeBreathedWeights(
@@ -260,8 +272,8 @@ function advanceFrequencyConvergence(): void {
   const band = getCalibrationBandForMode(probe.probeMode);
   const adaptNorm = probe.personalization.adaptationRatePct / 100;
   const alpha = probe.probeMode === 'SLEEP'
-    ? 0.08 + adaptNorm * 0.32
-    : 0.12 + adaptNorm * 0.5;
+    ? 0.05 + adaptNorm * 0.19
+    : 0.07 + adaptNorm * 0.25;
 
   probe.currentCarrierHz = convergeValue(probe.currentCarrierHz, desired.carrierHz, alpha, 96, mode.maxCarrierHz);
   probe.currentBeatHz = convergeValue(probe.currentBeatHz, desired.beatHz, alpha, 1.5, desired.maxBeatHz);
@@ -286,6 +298,60 @@ function recalibrateForActiveMode(blockIndex: number): void {
     probe.pinkGen,
     0.95
   );
+}
+
+function beginTwoPhaseSync(
+  reason: AudioSyncModalityReason,
+  fromLabel: string,
+  toLabel: string,
+  targetCarrierHz: number,
+  targetTrimDb: number,
+  nowMs = Date.now()
+): void {
+  const prevMode = getProbeModeSpec(probe.prevModeId);
+  const freqErrorHz = Math.abs(targetCarrierHz - probe.currentCarrierHz);
+  const loudnessDeltaDb = Math.abs(targetTrimDb - prevMode.modeTrimDb);
+  probe.syncCalibration = startTwoPhaseCalibration(probe.syncCalibration, {
+    reason,
+    fromLabel,
+    toLabel,
+    modeId: probe.probeMode,
+    adaptationRatePct: probe.personalization.adaptationRatePct,
+    freqErrorHz,
+    loudnessDeltaDb,
+    nowMs,
+  });
+}
+
+function tickTwoPhaseSync(nowMs: number): void {
+  const prev = probe.syncCalibration;
+  if (!prev.enabled || prev.stage === 'IDLE' || prev.stage === 'SYNCED') return;
+  const preset = WAVE_ROUND_PRESETS[probe.roundIndex] ?? WAVE_ROUND_PRESETS[0];
+  const breathed = computeBreathedWeights(preset, probe.phaseRad);
+  const desired = computeDesiredTargets(preset, breathed, probe.phaseRad, probe.probeMode);
+  const freqErr = Math.abs(probe.currentCarrierHz - desired.carrierHz);
+  const next = evaluateTwoPhaseCalibration(prev, nowMs, freqErr);
+  probe.syncCalibration = next;
+
+  // Commit fresh band-limited SNR calibration precisely at the Phase 1 -> Phase 2 handoff
+  if (!prev.phase1Committed && next.phase1Committed && probe.lease.active) {
+    recalibrateForActiveMode(probe.cursor.trialIndex);
+  }
+}
+
+function getProfileBlendFactor(nowMs: number): number {
+  const cal = probe.syncCalibration;
+  if (!cal.enabled || cal.reason !== 'profile_switch' || cal.stage === 'IDLE' || cal.stage === 'SYNCED') {
+    return 1;
+  }
+  const evaluated = evaluateTwoPhaseCalibration(cal, nowMs);
+  if (evaluated.stage === 'PHASE1_QUIESCE') {
+    return 0.42 * (evaluated.phase1Pct / 100);
+  }
+  if (evaluated.stage === 'PHASE2_LOCK') {
+    return 0.42 + 0.58 * (evaluated.phase2Pct / 100);
+  }
+  return 1;
 }
 
 function resetAndCloseEnvelope(reason: ProbeResetReason): ProbeResetMarker {
@@ -391,10 +457,26 @@ function computeListeningParams(
   modulationDepth: number,
   waveform: 'sine' | 'triangle' | 'sawtooth',
   profileId: ListeningProfileId,
-  modeId: ProbeModeId
+  modeId: ProbeModeId,
+  nowMs = Date.now()
 ): WaveProbeListeningParams {
-  const spec = getListeningProfileSpec(profileId);
+  const rawSpec = getListeningProfileSpec(profileId);
+  const prevSpec = getListeningProfileSpec(probe.prevListeningProfile);
+  const pBlend = getProfileBlendFactor(nowMs);
+  const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
+  const spec = pBlend < 0.999
+    ? {
+        ...rawSpec,
+        binauralFactor: lerp(prevSpec.binauralFactor, rawSpec.binauralFactor, pBlend),
+        stereoWidthBase: lerp(prevSpec.stereoWidthBase, rawSpec.stereoWidthBase, pBlend),
+        filterScale: lerp(prevSpec.filterScale, rawSpec.filterScale, pBlend),
+        pulseScale: lerp(prevSpec.pulseScale, rawSpec.pulseScale, pBlend),
+        subScale: lerp(prevSpec.subScale, rawSpec.subScale, pBlend),
+        shimmerScale: lerp(prevSpec.shimmerScale, rawSpec.shimmerScale, pBlend),
+      }
+    : rawSpec;
   const mode = getProbeModeSpec(modeId);
+  const activeCal = evaluateTwoPhaseCalibration(probe.syncCalibration, nowMs);
 
   const complexityNorm = probe.personalization.complexityPct / 100;
   const diversionNorm = probe.personalization.goalDiversionPct / 100;
@@ -430,7 +512,10 @@ function computeListeningParams(
   const filterCutoffHz = Math.round(
     Math.max(
       220,
-      Math.min(mode.maxCutoffHz, (baseCutoffHz + energyLift + cutoffBreath) * spec.filterScale * mode.cutoffScale)
+      Math.min(
+        mode.maxCutoffHz,
+        (baseCutoffHz + energyLift + cutoffBreath) * spec.filterScale * mode.cutoffScale * activeCal.cutoffDamp
+      )
     )
   );
   const filterQ = Number(
@@ -466,6 +551,43 @@ function computeListeningParams(
     Math.max(0.02, Math.min(0.44, modulationDepth * spec.pulseScale * mode.pulseScale * pulseComplexityScale)).toFixed(3)
   );
 
+  // Authoritative 360° all-round spatial orbit & smooth round transition envelope
+  const spatialSpreadNorm = (probe.personalization.spatialSpreadPct ?? 68) / 100;
+  const orbitSpeedNorm = (probe.personalization.orbitSpeedPct ?? 36) / 100;
+  const maxModeSpread = modeId === 'SLEEP' ? 72 : 100;
+  const spread360Pct = spec.binauralFactor <= 0.005
+    ? 0 // Mono-safe speakers: collapse cleanly to front center to avoid phase cancel
+    : Number(
+        Math.max(
+          0,
+          Math.min(
+            maxModeSpread,
+            (0.28 + spatialSpreadNorm * 0.72) * spec.stereoWidthBase * mode.widthScale * 115 * activeCal.spatialBlend
+          )
+        ).toFixed(1)
+      );
+  const orbitRateFactor = (modeId === 'SLEEP' ? 0.28 : 0.75) + orbitSpeedNorm * (modeId === 'SLEEP' ? 0.65 : 1.85);
+  const azimuthDeg = Number((((phase * orbitRateFactor * 180) / Math.PI) % 360 + 360) % 360);
+  const maxElevDeg = modeId === 'SLEEP' ? 14 : 34;
+  const elevationDeg = Number((Math.sin(phase * 0.43) * maxElevDeg * (spread360Pct / 100)).toFixed(1));
+  const orbitRadiusM = Number(
+    Math.max(1.05, Math.min(3.1, 1.15 + (spread360Pct / 100) * 1.45 + (breathed.alpha - breathed.delta) * 0.35)).toFixed(2)
+  );
+
+  // Quintic S-curve round transition envelope (velvet dip-and-bloom on entry/exit, zero slope kink)
+  const edgeWindow = 0.26;
+  const smootherStep = (x: number) => {
+    const t = Math.max(0, Math.min(1, x));
+    return t * t * t * (t * (t * 6 - 15) + 10);
+  };
+  let morphNorm = 1;
+  if (progress < edgeWindow) {
+    morphNorm = 0.78 + 0.22 * smootherStep(progress / edgeWindow);
+  } else if (progress > 1 - edgeWindow) {
+    morphNorm = 0.8 + 0.2 * smootherStep((1 - progress) / edgeWindow);
+  }
+  const transitionMorphPct = Number((Math.min(morphNorm, activeCal.envelopeGain) * 100).toFixed(1));
+
   return {
     leftHz,
     rightHz,
@@ -480,6 +602,11 @@ function computeListeningParams(
     isochronicPulseDepth,
     crystallizationPct,
     crystalState,
+    azimuthDeg: Number(azimuthDeg.toFixed(1)),
+    elevationDeg,
+    spread360Pct,
+    orbitRadiusM,
+    transitionMorphPct,
   };
 }
 
@@ -517,7 +644,7 @@ function buildSnapshot(nowMs = Date.now()): WaveProbeSnapshot {
     Math.max(0.04, Math.min(0.42, (preset.modulationDepth + Math.cos(phase * 0.9) * 0.03) * modScale)).toFixed(3)
   );
   const synthGlideSec = Number(
-    Math.max(0.08, Math.min(0.75, mode.synthGlideSec * (1.7 - adaptNorm * 1.1))).toFixed(3)
+    Math.max(0.28, Math.min(1.45, mode.synthGlideSec * (2.2 - adaptNorm * 1.15))).toFixed(3)
   );
 
   const rawListening = computeListeningParams(
@@ -531,7 +658,8 @@ function buildSnapshot(nowMs = Date.now()): WaveProbeSnapshot {
     modulationDepth,
     waveform,
     probe.listeningProfile,
-    probe.probeMode
+    probe.probeMode,
+    nowMs
   );
 
   const rawTarget = {
@@ -573,7 +701,7 @@ function buildSnapshot(nowMs = Date.now()): WaveProbeSnapshot {
 
   const updatedAtIso = new Date(nowMs).toISOString();
   const digestSha256 = computeDigest(
-    `${probe.cycleIndex}|${probe.roundIndex}|${preset.id}|${probe.probeMode}|${probe.listeningProfile}|${boundReport.carrierHz}|${boundReport.beatHz}|${listening.filterCutoffHz}|${listening.crystallizationPct}`
+    `${probe.cycleIndex}|${probe.roundIndex}|${preset.id}|${probe.probeMode}|${probe.listeningProfile}|${boundReport.carrierHz}|${boundReport.beatHz}|${listening.filterCutoffHz}|${listening.crystallizationPct}|${listening.spread360Pct ?? 0}`
   );
 
   return {
@@ -612,6 +740,11 @@ function buildSnapshot(nowMs = Date.now()): WaveProbeSnapshot {
     telemetryFrame: probe.lastTelemetry,
     lastResetMarker: probe.lastResetMarker,
     personalization: probe.personalization,
+    syncCalibration: evaluateTwoPhaseCalibration(
+      probe.syncCalibration,
+      nowMs,
+      freqDelta
+    ),
   };
 }
 
@@ -674,6 +807,7 @@ function advanceRound(targetRoundId?: WaveRoundId, nowMs = Date.now()) {
   const closingSnap = buildSnapshot(nowMs);
   recordRoundHistory(closingSnap);
 
+  const prevRoundLabel = WAVE_ROUND_PRESETS[probe.roundIndex]?.label ?? 'Round';
   if (targetRoundId) {
     const idx = WAVE_ROUND_PRESETS.findIndex((p) => p.id === targetRoundId);
     if (idx >= 0) {
@@ -691,8 +825,11 @@ function advanceRound(targetRoundId?: WaveRoundId, nowMs = Date.now()) {
       probe.cycleIndex += 1;
     }
   }
+  const nextPreset = WAVE_ROUND_PRESETS[probe.roundIndex] ?? WAVE_ROUND_PRESETS[0];
   probe.roundStartedAtMs = nowMs;
   resetAndCloseEnvelope('round_switch');
+  probe.prevModeId = probe.probeMode;
+  beginTwoPhaseSync('round_switch', prevRoundLabel, nextPreset.label, nextPreset.baseCarrierHz, mode.modeTrimDb, nowMs);
   if (probe.lease.active) {
     recalibrateForActiveMode(probe.cursor.trialIndex);
   }
@@ -706,12 +843,20 @@ function startProbeLoop() {
   recordRoundHistory(buildSnapshot());
 
   probe.timer = setInterval(() => {
-    if (!probe.running) return;
     const nowMs = Date.now();
+    if (!probe.running) {
+      // Finish any in-flight manual/mode 2-phase calibration even when cycle auto-advance is paused
+      if (probe.syncCalibration.stage === 'PHASE1_QUIESCE' || probe.syncCalibration.stage === 'PHASE2_LOCK') {
+        tickTwoPhaseSync(nowMs);
+        broadcastSnapshot(buildSnapshot(nowMs));
+      }
+      return;
+    }
     const mode = getProbeModeSpec(probe.probeMode);
     const preset = WAVE_ROUND_PRESETS[probe.roundIndex] ?? WAVE_ROUND_PRESETS[0];
     const effectiveDurationMs = getEffectiveRoundDurationMs(preset.durationMs, probe.probeMode);
     probe.phaseRad = (probe.phaseRad + mode.phaseStepRad) % (Math.PI * 2000);
+    tickTwoPhaseSync(nowMs);
     stepDspBlock();
 
     // Advance automatically across mode-permitted wave rounds when autonomousSync is enabled
@@ -783,6 +928,9 @@ async function createServer() {
       clipLimited: probe.calibration.clipLimited,
       clipped: probe.lastTelemetry.clipped,
       personalization: probe.personalization,
+      syncStage: probe.syncCalibration.stage,
+      syncReason: probe.syncCalibration.reason,
+      syncPct: probe.syncCalibration.overallPct,
     });
   });
 
@@ -838,8 +986,63 @@ async function createServer() {
         res.status(400).json({ error: 'Invalid personalization payload.' });
         return;
       }
-      probe.personalization = sanitizeProbePersonalization(incoming, probe.personalization);
+      const prevP = probe.personalization;
+      const nextP = sanitizeProbePersonalization(incoming, prevP);
+      probe.personalization = nextP;
+      const majorShift =
+        Math.abs((nextP.spatialSpreadPct ?? 68) - (prevP.spatialSpreadPct ?? 68)) >= 18 ||
+        Math.abs(nextP.goalDiversionPct - prevP.goalDiversionPct) >= 20 ||
+        Math.abs(nextP.diversionBiasPct - prevP.diversionBiasPct) >= 30;
+      if (majorShift) {
+        const preset = WAVE_ROUND_PRESETS[probe.roundIndex] ?? WAVE_ROUND_PRESETS[0];
+        const mode = getProbeModeSpec(probe.probeMode);
+        beginTwoPhaseSync('personalization_shift', 'Baseline', 'Personalized', preset.baseCarrierHz, mode.modeTrimDb);
+      }
       advanceFrequencyConvergence();
+      probe.seq += 1;
+      probe.lastTelemetry = { ...probe.lastTelemetry, seq: probe.seq };
+      const next = buildSnapshot();
+      broadcastSnapshot(next);
+      res.json(next);
+      return;
+    }
+
+    if (action === 'recalibrate_sync') {
+      const preset = WAVE_ROUND_PRESETS[probe.roundIndex] ?? WAVE_ROUND_PRESETS[0];
+      const mode = getProbeModeSpec(probe.probeMode);
+      const profile = getListeningProfileSpec(probe.listeningProfile);
+      beginTwoPhaseSync('manual_recal', `${mode.shortLabel} · ${profile.label}`, 'Locked Sync', preset.baseCarrierHz, mode.modeTrimDb);
+      if (probe.lease.active) {
+        recalibrateForActiveMode(probe.cursor.trialIndex);
+      }
+      probe.seq += 1;
+      probe.lastTelemetry = { ...probe.lastTelemetry, seq: probe.seq };
+      const next = buildSnapshot();
+      broadcastSnapshot(next);
+      res.json(next);
+      return;
+    }
+
+    if (action === 'set_two_phase_sync') {
+      const enabled = typeof (body as { enabled?: unknown }).enabled === 'boolean'
+        ? Boolean((body as { enabled?: unknown }).enabled)
+        : !probe.syncCalibration.enabled;
+      probe.syncCalibration = enabled
+        ? { ...probe.syncCalibration, enabled: true }
+        : {
+            ...probe.syncCalibration,
+            enabled: false,
+            stage: 'IDLE',
+            reason: null,
+            overallPct: 100,
+            phase1Pct: 100,
+            phase2Pct: 100,
+            envelopeGain: 1,
+            cutoffDamp: 1,
+            spatialBlend: 1,
+            phase1Committed: true,
+            phase2Verified: true,
+          };
       probe.seq += 1;
       probe.lastTelemetry = { ...probe.lastTelemetry, seq: probe.seq };
       const next = buildSnapshot();
@@ -931,9 +1134,12 @@ async function createServer() {
         });
         return;
       }
-      const closingSnap = buildSnapshot();
+      const nowMs = Date.now();
+      const prevModeSpec = getProbeModeSpec(probe.probeMode);
+      const closingSnap = buildSnapshot(nowMs);
       recordRoundHistory(closingSnap);
       resetAndCloseEnvelope('mode_switch');
+      probe.prevModeId = probe.probeMode;
       probe.probeMode = body.probeMode;
       const mode = getProbeModeSpec(probe.probeMode);
       const currentRound = WAVE_ROUND_PRESETS[probe.roundIndex];
@@ -941,11 +1147,13 @@ async function createServer() {
         const fallbackIdx = WAVE_ROUND_PRESETS.findIndex((p) => p.id === mode.allowedRoundIds[0]);
         probe.roundIndex = fallbackIdx >= 0 ? fallbackIdx : 0;
       }
-      probe.roundStartedAtMs = Date.now();
+      const targetPreset = WAVE_ROUND_PRESETS[probe.roundIndex] ?? WAVE_ROUND_PRESETS[0];
+      probe.roundStartedAtMs = nowMs;
+      beginTwoPhaseSync('mode_switch', prevModeSpec.shortLabel, mode.shortLabel, targetPreset.baseCarrierHz, mode.modeTrimDb, nowMs);
       if (probe.lease.active) {
         recalibrateForActiveMode(probe.cursor.trialIndex);
       }
-      const next = buildSnapshot();
+      const next = buildSnapshot(nowMs);
       broadcastSnapshot(next);
       res.json(next);
       return;
@@ -958,10 +1166,19 @@ async function createServer() {
         });
         return;
       }
-      probe.listeningProfile = body.listeningProfile;
+      const nowMs = Date.now();
+      const prevProfile = getListeningProfileSpec(probe.listeningProfile);
+      const nextProfile = getListeningProfileSpec(body.listeningProfile);
+      if (probe.listeningProfile !== body.listeningProfile) {
+        probe.prevListeningProfile = probe.listeningProfile;
+        probe.listeningProfile = body.listeningProfile;
+        const mode = getProbeModeSpec(probe.probeMode);
+        const targetPreset = WAVE_ROUND_PRESETS[probe.roundIndex] ?? WAVE_ROUND_PRESETS[0];
+        beginTwoPhaseSync('profile_switch', prevProfile.label, nextProfile.label, targetPreset.baseCarrierHz, mode.modeTrimDb, nowMs);
+      }
       probe.seq += 1;
       probe.lastTelemetry = { ...probe.lastTelemetry, seq: probe.seq };
-      const next = buildSnapshot();
+      const next = buildSnapshot(nowMs);
       broadcastSnapshot(next);
       res.json(next);
       return;
@@ -1005,7 +1222,7 @@ async function createServer() {
     }
 
     res.status(400).json({
-      error: 'Unsupported action. Allowed: advance, select, set_mode, toggle_running, toggle_autonomous, set_listening_profile, set_personalization, bind_lease, revoke_lease.',
+      error: 'Unsupported action. Allowed: advance, select, set_mode, toggle_running, toggle_autonomous, set_listening_profile, set_personalization, recalibrate_sync, set_two_phase_sync, bind_lease, revoke_lease.',
     });
   });
 

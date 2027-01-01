@@ -12,11 +12,13 @@ import {
   RotateCcw,
   SkipForward,
   SlidersHorizontal,
+  Sparkles,
   Square,
   Volume2,
   VolumeX,
 } from 'lucide-react';
 import {
+  computeSpatialOrbitPositions,
   getListeningProfileSpec,
   getProbeModeSpec,
   WAVE_BAND_META,
@@ -47,6 +49,11 @@ interface AudioTelemetryPanelProps {
 export const AudioTelemetryPanel: React.FC<AudioTelemetryPanelProps> = ({ audio }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const avBassBarRef = useRef<HTMLDivElement | null>(null);
+  const avMidBarRef = useRef<HTMLDivElement | null>(null);
+  const avHighBarRef = useRef<HTMLDivElement | null>(null);
+  const avOnsetBarRef = useRef<HTMLDivElement | null>(null);
+  const avBeatBarRef = useRef<HTMLDivElement | null>(null);
 
   const {
     source,
@@ -157,6 +164,22 @@ export const AudioTelemetryPanel: React.FC<AudioTelemetryPanelProps> = ({ audio 
 
     return audio.subscribeFrame(drawFrame);
   }, [audio.subscribeFrame]);
+
+  // 60 FPS DOM-ref meters for Audio-Visual Lane Sync (zero React re-renders)
+  useEffect(() => {
+    return audio.subscribeVisualDrive((drive) => {
+      const setBar = (el: HTMLDivElement | null, val: number) => {
+        if (el) {
+          el.style.transform = `scaleX(${Math.max(0, Math.min(1, val)).toFixed(3)})`;
+        }
+      };
+      setBar(avBassBarRef.current, drive.bass);
+      setBar(avMidBarRef.current, drive.mid);
+      setBar(avHighBarRef.current, drive.high);
+      setBar(avOnsetBarRef.current, drive.onset);
+      setBar(avBeatBarRef.current, drive.beatPulse);
+    });
+  }, [audio.subscribeVisualDrive]);
 
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -302,6 +325,117 @@ export const AudioTelemetryPanel: React.FC<AudioTelemetryPanelProps> = ({ audio 
                 </div>
               </div>
             )}
+
+            {/* 2-Phase Audio Sync Calibration (Modality Transition Bridge) */}
+            {(() => {
+              const cal = audio.syncCalibration;
+              const isP1 = cal.enabled && cal.stage === 'PHASE1_QUIESCE';
+              const isP2 = cal.enabled && cal.stage === 'PHASE2_LOCK';
+              const isSynced = cal.enabled && cal.stage === 'SYNCED';
+              const stageLabel = !cal.enabled
+                ? 'BYPASSED'
+                : isP1
+                  ? 'P1 · QUIESCE'
+                  : isP2
+                    ? 'P2 · LOCK'
+                    : isSynced
+                      ? 'SYNC LOCKED'
+                      : 'READY';
+              const stageColor = !cal.enabled
+                ? '#64748B'
+                : isP1
+                  ? '#FFAA00'
+                  : isP2
+                    ? '#67E8F9'
+                    : '#00FF9D';
+              const reasonLabel = cal.reason ? cal.reason.replace(/_/g, ' ') : 'standby';
+
+              return (
+                <div className="mb-2.5 rounded-xl border border-violet-400/22 bg-[#050711]/75 p-2 space-y-1.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-[10px]">
+                    <div className="flex min-w-0 items-center gap-1.5">
+                      <span className="font-semibold text-slate-200 truncate">
+                        2-Phase Sync Calibration
+                      </span>
+                      <span
+                        className="shrink-0 whitespace-nowrap font-mono-tech font-bold tabular-nums text-[9px]"
+                        style={{ color: stageColor }}
+                      >
+                        {stageLabel}
+                        {isP1 || isP2 ? ` · ${Math.round(cal.overallPct)}%` : ''}
+                      </span>
+                    </div>
+                    <div className="flex shrink-0 items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() => void audio.recalibrateAudioSync()}
+                        title="Run a fresh 2-phase modality sync calibration cycle"
+                        className="rounded-md border border-cyan-300/35 bg-cyan-400/12 px-1.5 py-0.5 font-mono-tech text-[9px] font-semibold text-cyan-200 hover:bg-cyan-400/22 cursor-pointer"
+                      >
+                        Recal
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void audio.toggleTwoPhaseSync()}
+                        title="Toggle 2-phase audio transition calibration between modality changes"
+                        className={`rounded-md border px-1.5 py-0.5 font-mono-tech text-[9px] font-semibold cursor-pointer ${
+                          cal.enabled
+                            ? 'border-[#00FF9D]/55 bg-[#00FF9D]/14 text-[#00FF9D]'
+                            : 'border-slate-400/20 bg-slate-800/40 text-slate-400'
+                        }`}
+                      >
+                        {cal.enabled ? 'ON' : 'OFF'}
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Dual-Segment Phase 1 (Quiesce/Align) -> Phase 2 (Lock/Bloom) Bars */}
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <div className="space-y-0.5">
+                      <div className="flex items-center justify-between font-mono-tech text-[8px] text-slate-400 tabular-nums">
+                        <span>P1 Quiesce</span>
+                        <span>{Math.round(cal.phase1Pct)}% · {cal.phase1DurationMs}ms</span>
+                      </div>
+                      <div className="h-1.5 overflow-hidden rounded-full bg-[#0C1322]">
+                        <div
+                          className="h-full rounded-full transition-all duration-150"
+                          style={{
+                            width: `${Math.min(100, Math.max(0, cal.phase1Pct))}%`,
+                            background: 'linear-gradient(90deg, #A78BFA, #FFAA00)',
+                          }}
+                        />
+                      </div>
+                    </div>
+                    <div className="space-y-0.5">
+                      <div className="flex items-center justify-between font-mono-tech text-[8px] text-slate-400 tabular-nums">
+                        <span>P2 Lock</span>
+                        <span>{Math.round(cal.phase2Pct)}% · {cal.phase2DurationMs}ms</span>
+                      </div>
+                      <div className="h-1.5 overflow-hidden rounded-full bg-[#0C1322]">
+                        <div
+                          className="h-full rounded-full transition-all duration-150"
+                          style={{
+                            width: `${Math.min(100, Math.max(0, cal.phase2Pct))}%`,
+                            background: 'linear-gradient(90deg, #67E8F9, #00FF9D)',
+                          }}
+                        />
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-between gap-2 font-mono-tech text-[8px] text-slate-400 tabular-nums">
+                    <span className="truncate">
+                      {cal.fromLabel && cal.toLabel
+                        ? `${cal.fromLabel} → ${cal.toLabel} (${reasonLabel})`
+                        : 'Armed for mode, profile, round & source switches'}
+                    </span>
+                    <span className="shrink-0 whitespace-nowrap text-slate-300">
+                      Δ{cal.freqErrorHz.toFixed(1)}Hz · {cal.loudnessDeltaDb >= 0 ? `+${cal.loudnessDeltaDb.toFixed(1)}` : cal.loudnessDeltaDb.toFixed(1)}dB · #{cal.completedCount}
+                    </span>
+                  </div>
+                </div>
+              );
+            })()}
 
             {/* Active round metadata & progress bar */}
             <div className="mb-2 flex flex-wrap items-center justify-between gap-2 text-[10px] text-[#94A3B8]">
@@ -496,24 +630,25 @@ export const AudioTelemetryPanel: React.FC<AudioTelemetryPanelProps> = ({ audio 
           {[
             {
               label: 'Canonical',
-              sub: '0% divert',
-              values: { complexityPct: 35, goalDiversionPct: 0, diversionBiasPct: 0, adaptationRatePct: 50 },
+              sub: '0% divert · 68% 360°',
+              values: { complexityPct: 35, goalDiversionPct: 0, diversionBiasPct: 0, adaptationRatePct: 50, spatialSpreadPct: 68, orbitSpeedPct: 36 },
             },
             {
               label: 'Exploratory',
-              sub: '38% divert',
-              values: { complexityPct: 68, goalDiversionPct: 38, diversionBiasPct: 20, adaptationRatePct: 45 },
+              sub: '38% divert · 85% 360°',
+              values: { complexityPct: 68, goalDiversionPct: 38, diversionBiasPct: 20, adaptationRatePct: 45, spatialSpreadPct: 85, orbitSpeedPct: 58 },
             },
             {
               label: 'Deep Diverge',
-              sub: '75% divert',
-              values: { complexityPct: 86, goalDiversionPct: 75, diversionBiasPct: -35, adaptationRatePct: 32 },
+              sub: '75% divert · 100% 360°',
+              values: { complexityPct: 86, goalDiversionPct: 75, diversionBiasPct: -35, adaptationRatePct: 32, spatialSpreadPct: 100, orbitSpeedPct: 44 },
             },
           ].map((preset) => {
             const matches =
               personalization.complexityPct === preset.values.complexityPct &&
               personalization.goalDiversionPct === preset.values.goalDiversionPct &&
-              personalization.diversionBiasPct === preset.values.diversionBiasPct;
+              personalization.diversionBiasPct === preset.values.diversionBiasPct &&
+              (personalization.spatialSpreadPct ?? 68) === preset.values.spatialSpreadPct;
             return (
               <button
                 key={preset.label}
@@ -532,14 +667,215 @@ export const AudioTelemetryPanel: React.FC<AudioTelemetryPanelProps> = ({ audio 
           })}
         </div>
 
-        {/* Personalization Sliders */}
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-          <div className="min-w-0 space-y-1">
+        {/* Live 360° Binaural Orbital Field Radar */}
+        {(() => {
+          const az = listening?.azimuthDeg ?? 0;
+          const el = listening?.elevationDeg ?? 0;
+          const sp = listening?.spread360Pct ?? (personalization.spatialSpreadPct ?? 68);
+          const rad = listening?.orbitRadiusM ?? 1.8;
+          const morph = listening?.transitionMorphPct ?? 100;
+          const orbit = computeSpatialOrbitPositions(az, el, sp, rad);
+          const scale = 36 / Math.max(1.2, rad * 1.15);
+          const mapX = (x: number) => 56 + x * scale;
+          const mapY = (z: number) => 48 + z * scale;
+          return (
+            <div className="mb-3 flex items-center gap-3 rounded-xl border border-cyan-300/18 bg-[#050711]/80 px-2.5 py-2">
+              <svg
+                viewBox="0 0 112 96"
+                className="h-20 w-24 shrink-0"
+                aria-label="Live 360-degree binaural orbital field radar"
+              >
+                <circle cx="56" cy="48" r="36" fill="none" stroke="rgba(103,232,249,0.16)" strokeWidth="1" strokeDasharray="3 3" />
+                <circle cx="56" cy="48" r="22" fill="none" stroke="rgba(148,163,184,0.14)" strokeWidth="1" />
+                <line x1="20" y1="48" x2="92" y2="48" stroke="rgba(148,163,184,0.14)" strokeWidth="1" />
+                <line x1="56" y1="12" x2="56" y2="84" stroke="rgba(148,163,184,0.14)" strokeWidth="1" />
+                {/* Listener head marker */}
+                <circle cx="56" cy="48" r="4" fill="#0C1322" stroke="#94A3B8" strokeWidth="1.2" />
+                {/* Axis tether connecting antipodal L/R binaural pair */}
+                <line
+                  x1={mapX(orbit.left.x)}
+                  y1={mapY(orbit.left.z)}
+                  x2={mapX(orbit.right.x)}
+                  y2={mapY(orbit.right.z)}
+                  stroke="rgba(103,232,249,0.28)"
+                  strokeWidth="1"
+                />
+                {/* Sub anchor */}
+                <circle cx={mapX(orbit.sub.x)} cy={mapY(orbit.sub.z)} r="3.2" fill="#60A5FA" opacity="0.85" />
+                {/* Elevated shimmer halo */}
+                <circle cx={mapX(orbit.shimmer.x)} cy={mapY(orbit.shimmer.z)} r="3.6" fill="#00FF9D" opacity="0.9" />
+                {/* Left binaural carrier */}
+                <circle cx={mapX(orbit.left.x)} cy={mapY(orbit.left.z)} r="4.6" fill="#67E8F9" />
+                {/* Right binaural carrier */}
+                <circle cx={mapX(orbit.right.x)} cy={mapY(orbit.right.z)} r="4.6" fill="#A78BFA" />
+              </svg>
+              <div className="min-w-0 flex-1 space-y-1 font-mono-tech text-[10px]">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-semibold text-slate-200">360° HRTF Orbit</span>
+                  <span className="text-cyan-200 tabular-nums">{sp.toFixed(0)}% spread</span>
+                </div>
+                <div className="grid grid-cols-2 gap-x-2 gap-y-0.5 text-[9px] text-slate-400 tabular-nums">
+                  <span>Azimuth: <strong className="text-slate-200">{az.toFixed(0)}°</strong></span>
+                  <span>Elev: <strong className="text-slate-200">{el >= 0 ? `+${el.toFixed(0)}` : el.toFixed(0)}°</strong></span>
+                  <span>Radius: <strong className="text-slate-200">{rad.toFixed(2)}m</strong></span>
+                  <span>Morph: <strong className="text-[#00FF9D]">{morph.toFixed(0)}%</strong></span>
+                </div>
+                <div className="flex flex-wrap items-center gap-2 pt-0.5 text-[8px] text-slate-400">
+                  <span className="flex items-center gap-1"><span className="inline-block h-1.5 w-1.5 rounded-full bg-cyan-300" />L</span>
+                  <span className="flex items-center gap-1"><span className="inline-block h-1.5 w-1.5 rounded-full bg-violet-400" />R</span>
+                  <span className="flex items-center gap-1"><span className="inline-block h-1.5 w-1.5 rounded-full bg-[#00FF9D]" />Shimmer</span>
+                  <span className="flex items-center gap-1"><span className="inline-block h-1.5 w-1.5 rounded-full bg-blue-400" />Sub</span>
+                </div>
+              </div>
+            </div>
+          );
+        })()}
+
+        {/* Visual Lane Sync (60 FPS WebGL + 2D Lane + Lattice Drive) */}
+        <div className="mb-3 rounded-xl border border-[#00FF9D]/22 bg-[#050711]/75 p-2.5 space-y-2.5">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5 text-[10px] font-semibold text-slate-200">
+              <Sparkles className="h-3 w-3 text-[#00FF9D]" />
+              <span>Visual Lane Sync</span>
+            </div>
+            <button
+              type="button"
+              onClick={audio.toggleAvSync}
+              className={`rounded-md border px-2 py-0.5 font-mono-tech text-[9px] font-semibold transition cursor-pointer ${
+                audio.avSyncPrefs.enabled
+                  ? 'border-[#00FF9D]/60 bg-[#00FF9D]/15 text-[#00FF9D]'
+                  : 'border-slate-400/20 bg-slate-800/40 text-slate-400'
+              }`}
+            >
+              {audio.avSyncPrefs.enabled ? 'ACTIVE' : 'OFF'}
+            </button>
+          </div>
+
+          <div className="grid grid-cols-5 gap-1.5 text-[8px] font-mono-tech text-slate-400">
+            {[
+              { label: 'BASS', ref: avBassBarRef, color: '#FF6B00' },
+              { label: 'MID', ref: avMidBarRef, color: '#00FF9D' },
+              { label: 'HIGH', ref: avHighBarRef, color: '#67E8F9' },
+              { label: 'ONSET', ref: avOnsetBarRef, color: '#F472B6' },
+              { label: 'BEAT', ref: avBeatBarRef, color: '#A78BFA' },
+            ].map((m) => (
+              <div key={m.label} className="space-y-1">
+                <div className="h-1.5 overflow-hidden rounded-full bg-slate-800/90">
+                  <div
+                    ref={m.ref}
+                    className="h-full w-full origin-left rounded-full will-change-transform"
+                    style={{ transform: 'scaleX(0)', backgroundColor: m.color }}
+                  />
+                </div>
+                <div className="text-center tracking-wider">{m.label}</div>
+              </div>
+            ))}
+          </div>
+
+          <div className="min-w-0 space-y-0.5">
             <div className="flex items-center justify-between gap-2 text-[10px]">
-              <label htmlFor="probe-complexity-slider" className="text-slate-300 font-semibold">
+              <label htmlFor="av-sync-intensity-slider" className="truncate font-semibold text-slate-300">
+                Sync Reaction Depth
+              </label>
+              <span className="shrink-0 whitespace-nowrap font-mono-tech font-bold text-[#00FF9D] tabular-nums">
+                {audio.avSyncPrefs.intensityPct}%
+              </span>
+            </div>
+            <input
+              id="av-sync-intensity-slider"
+              type="range"
+              min={0}
+              max={100}
+              step={1}
+              value={audio.avSyncPrefs.intensityPct}
+              onChange={(e) => audio.setAvSyncPrefs({ intensityPct: Number(e.target.value) })}
+              className="axiom-slider green"
+            />
+          </div>
+
+          <div className="grid grid-cols-3 gap-1.5">
+            {(
+              [
+                { key: 'orbitCameraLock', label: 'Orbit Cam' },
+                { key: 'onsetPulseEnabled', label: 'Onset Pulse' },
+                { key: 'laneOverlayEnabled', label: 'Lane Arc' },
+              ] as const
+            ).map((opt) => {
+              const on = audio.avSyncPrefs[opt.key];
+              return (
+                <button
+                  key={opt.key}
+                  type="button"
+                  onClick={() => audio.setAvSyncPrefs({ [opt.key]: !on })}
+                  className={`rounded-lg border px-2 py-1 font-mono-tech text-[9px] font-semibold transition cursor-pointer ${
+                    on
+                      ? 'border-cyan-300/50 bg-cyan-400/14 text-cyan-100'
+                      : 'border-slate-400/18 bg-[#0C1322] text-slate-400 hover:border-slate-300/35'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* Personalization Sliders */}
+        <div className="grid grid-cols-1 gap-x-4 gap-y-3.5 sm:grid-cols-2">
+          <div className="flex min-w-0 flex-col gap-0.5">
+            <div className="flex items-center justify-between gap-2 text-[10px]">
+              <label htmlFor="probe-spread-slider" className="truncate font-semibold text-slate-300">
+                360° Spread
+              </label>
+              <span className="shrink-0 whitespace-nowrap font-mono-tech font-bold text-cyan-200 tabular-nums">
+                {personalization.spatialSpreadPct ?? 68}%
+              </span>
+            </div>
+            <input
+              id="probe-spread-slider"
+              type="range"
+              min={0}
+              max={100}
+              step={1}
+              value={personalization.spatialSpreadPct ?? 68}
+              onChange={(e) => audio.setPersonalization({ spatialSpreadPct: Number(e.target.value) })}
+              className="axiom-slider"
+            />
+            <p className="text-[9px] leading-snug text-slate-400">
+              All-round HRTF depth & antipodal L/R binaural separation
+            </p>
+          </div>
+
+          <div className="flex min-w-0 flex-col gap-0.5">
+            <div className="flex items-center justify-between gap-2 text-[10px]">
+              <label htmlFor="probe-orbit-slider" className="truncate font-semibold text-slate-300">
+                Orbit Speed
+              </label>
+              <span className="shrink-0 whitespace-nowrap font-mono-tech font-bold text-violet-300 tabular-nums">
+                {personalization.orbitSpeedPct ?? 36}%
+              </span>
+            </div>
+            <input
+              id="probe-orbit-slider"
+              type="range"
+              min={0}
+              max={100}
+              step={1}
+              value={personalization.orbitSpeedPct ?? 36}
+              onChange={(e) => audio.setPersonalization({ orbitSpeedPct: Number(e.target.value) })}
+              className="axiom-slider purple"
+            />
+            <p className="text-[9px] leading-snug text-slate-400">
+              Rotation pace of the combined binaural dome & elevated halo
+            </p>
+          </div>
+
+          <div className="flex min-w-0 flex-col gap-0.5">
+            <div className="flex items-center justify-between gap-2 text-[10px]">
+              <label htmlFor="probe-complexity-slider" className="truncate font-semibold text-slate-300">
                 Complexity
               </label>
-              <span className="font-mono-tech font-bold text-violet-300 tabular-nums">
+              <span className="shrink-0 whitespace-nowrap font-mono-tech font-bold text-violet-300 tabular-nums">
                 {personalization.complexityPct}%
               </span>
             </div>
@@ -551,19 +887,19 @@ export const AudioTelemetryPanel: React.FC<AudioTelemetryPanelProps> = ({ audio 
               step={1}
               value={personalization.complexityPct}
               onChange={(e) => audio.setPersonalization({ complexityPct: Number(e.target.value) })}
-              className="axiom-slider purple w-full"
+              className="axiom-slider purple"
             />
             <p className="text-[9px] leading-snug text-slate-400">
               Harmonics, shimmer, filter Q, stereo width & cross-band ripple
             </p>
           </div>
 
-          <div className="min-w-0 space-y-1">
+          <div className="flex min-w-0 flex-col gap-0.5">
             <div className="flex items-center justify-between gap-2 text-[10px]">
-              <label htmlFor="probe-diversion-slider" className="text-slate-300 font-semibold">
+              <label htmlFor="probe-diversion-slider" className="truncate font-semibold text-slate-300">
                 Goal Diversion
               </label>
-              <span className="font-mono-tech font-bold text-[#FFAA00] tabular-nums">
+              <span className="shrink-0 whitespace-nowrap font-mono-tech font-bold text-[#FFAA00] tabular-nums">
                 {personalization.goalDiversionPct}%
               </span>
             </div>
@@ -575,24 +911,24 @@ export const AudioTelemetryPanel: React.FC<AudioTelemetryPanelProps> = ({ audio 
               step={1}
               value={personalization.goalDiversionPct}
               onChange={(e) => audio.setPersonalization({ goalDiversionPct: Number(e.target.value) })}
-              className="axiom-slider amber w-full"
+              className="axiom-slider amber"
             />
             <p className="text-[9px] leading-snug text-slate-400">
               Bounded departure from active round target (never breaks mode ceiling)
             </p>
           </div>
 
-          <div className="min-w-0 space-y-1">
+          <div className="flex min-w-0 flex-col gap-0.5">
             <div className="flex items-center justify-between gap-2 text-[10px]">
-              <label htmlFor="probe-bias-slider" className="text-slate-300 font-semibold">
+              <label htmlFor="probe-bias-slider" className="truncate font-semibold text-slate-300">
                 Diversion Bias
               </label>
-              <span className="font-mono-tech font-bold text-cyan-200 tabular-nums">
+              <span className="shrink-0 whitespace-nowrap font-mono-tech font-bold text-cyan-200 tabular-nums">
                 {personalization.diversionBiasPct > 0
                   ? `+${personalization.diversionBiasPct}% Alert`
                   : personalization.diversionBiasPct < 0
                     ? `${personalization.diversionBiasPct}% Calm`
-                    : '0% Balanced'}
+                    : '0% Bal'}
               </span>
             </div>
             <input
@@ -603,19 +939,19 @@ export const AudioTelemetryPanel: React.FC<AudioTelemetryPanelProps> = ({ audio 
               step={5}
               value={personalization.diversionBiasPct}
               onChange={(e) => audio.setPersonalization({ diversionBiasPct: Number(e.target.value) })}
-              className="axiom-slider w-full"
+              className="axiom-slider"
             />
             <p className="text-[9px] leading-snug text-slate-400">
               Steers diversion calmer (δ/θ), balanced oscillation, or brighter (β/γ)
             </p>
           </div>
 
-          <div className="min-w-0 space-y-1">
+          <div className="flex min-w-0 flex-col gap-0.5">
             <div className="flex items-center justify-between gap-2 text-[10px]">
-              <label htmlFor="probe-adapt-slider" className="text-slate-300 font-semibold">
+              <label htmlFor="probe-adapt-slider" className="truncate font-semibold text-slate-300">
                 Adaptation Rate
               </label>
-              <span className="font-mono-tech font-bold text-[#00FF9D] tabular-nums">
+              <span className="shrink-0 whitespace-nowrap font-mono-tech font-bold text-[#00FF9D] tabular-nums">
                 {personalization.adaptationRatePct}%
               </span>
             </div>
@@ -627,7 +963,7 @@ export const AudioTelemetryPanel: React.FC<AudioTelemetryPanelProps> = ({ audio 
               step={1}
               value={personalization.adaptationRatePct}
               onChange={(e) => audio.setPersonalization({ adaptationRatePct: Number(e.target.value) })}
-              className="axiom-slider green w-full"
+              className="axiom-slider green"
             />
             <p className="text-[9px] leading-snug text-slate-400">
               Controls glide & convergence speed ({probeState ? `${probeState.target.synthGlideSec.toFixed(2)}s glide` : 'adaptive glide'})
@@ -872,38 +1208,43 @@ export const AudioTelemetryPanel: React.FC<AudioTelemetryPanelProps> = ({ audio 
             </div>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-            <div>
-              <div className="flex items-center justify-between text-[10px] mb-1">
-                <span className="text-slate-400">
+          <div className="grid grid-cols-1 gap-x-4 gap-y-2.5 sm:grid-cols-2">
+            <div className="min-w-0 space-y-0.5">
+              <div className="flex items-center justify-between gap-2 text-[10px]">
+                <label htmlFor="probe-fine-trim-slider" className="truncate text-slate-400">
                   Fine Trim (±{WAVE_PROBE_LOCK_BOUNDS.maxTrimOffsetHz} Hz max)
-                </span>
-                <span className="font-mono-tech text-cyan-200 tabular-nums">
+                </label>
+                <span className="shrink-0 whitespace-nowrap font-mono-tech text-cyan-200 tabular-nums">
                   {trimOffsetHz >= 0 ? `+${trimOffsetHz.toFixed(1)}` : trimOffsetHz.toFixed(1)} Hz
                 </span>
               </div>
               <input
+                id="probe-fine-trim-slider"
                 type="range"
                 min={-WAVE_PROBE_LOCK_BOUNDS.maxTrimOffsetHz}
                 max={WAVE_PROBE_LOCK_BOUNDS.maxTrimOffsetHz}
                 step={0.5}
                 value={trimOffsetHz}
                 onChange={(e) => audio.setTrimOffsetHz(Number(e.target.value))}
-                className="axiom-slider w-full"
+                className="axiom-slider"
               />
             </div>
-            <div>
-              <div className="flex items-center justify-between text-[10px] mb-1">
-                <span className="text-slate-400">Monitor Gain</span>
-                <span className="font-mono-tech text-[#00FF9D] tabular-nums">
+            <div className="min-w-0 space-y-0.5">
+              <div className="flex items-center justify-between gap-2 text-[10px]">
+                <label htmlFor="probe-monitor-gain-slider" className="truncate text-slate-400">
+                  Monitor Gain
+                </label>
+                <span className="shrink-0 whitespace-nowrap font-mono-tech text-[#00FF9D] tabular-nums">
                   {Math.round((monitorGain / 0.45) * 100)}%
                 </span>
               </div>
               <input
+                id="probe-monitor-gain-slider"
                 type="range"
                 min={0}
                 max={0.45}
                 step={0.01}
+                disabled={source === 'MIC'}
                 value={monitorGain}
                 onChange={(e) => {
                   const next = Number(e.target.value);
@@ -912,7 +1253,7 @@ export const AudioTelemetryPanel: React.FC<AudioTelemetryPanelProps> = ({ audio 
                     audio.setMonitorEnabled(true);
                   }
                 }}
-                className="axiom-slider green w-full"
+                className="axiom-slider green"
               />
             </div>
           </div>

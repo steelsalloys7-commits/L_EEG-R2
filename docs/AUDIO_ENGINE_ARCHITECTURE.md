@@ -44,27 +44,30 @@ This document describes the live offline-capable Web Audio stereo listening engi
 The `SYNTH` source constructs a click-free, headroom-staged stereo binaural and isochronic graph governed by the backend probe:
 
 ```text
-oscLeft  (leftHz + trim)       --> leftGain (0.24)  --> leftPanner (-width)  --+
-oscRight (rightHz + trim)      --> rightGain (0.24) --> rightPanner (+width) --+
-oscSub   (sine, carrier/2)     --> subGain (<=0.22) ---------------------------+--> pulseGain (base 0.35..0.84)
-oscHarm  (sine, 1.5*c+0.25*b)  --> harmGain (<=0.18) --> shimmerPanner (LFO) --+      ^
-                                                                 ^                    |
+oscLeft  (leftHz + trim)       --> leftGain (0.24)  --> leftPanner  (HRTF L orbit)  --+
+oscRight (rightHz + trim)      --> rightGain (0.24) --> rightPanner (HRTF R orbit)  --+
+oscSub   (sine, carrier/2)     --> subGain (<=0.22) --> subPanner   (counter-orbit) --+--> pulseGain (base 0.35..0.84)
+oscHarm  (sine, 1.5*c+0.25*b)  --> harmGain (<=0.18)--> shimmerPanner (2x halo)     --+      ^
+                                                                 ^                           |
                                             oscPan (panRateHz) --+         oscBeat (beatHz, depth <=0.24)
-                                                                                      |
-                                                                                      v
-                                                                             preFilterPad (0.65)
-                                                                                      |
-                                                                                      v
-                                                                             warmthFilter (LPF, Q <= 2.6)
-                                                                                      |
-                                                                                      v
-                                                                             perceptualGain (equal-loudness dB)
-                                                                                      |
-                                                                                      v
-                                                                             synthLimiter (thr -14, ratio 8)
-                                                                                      |
-                                                                                      v
-                                                                             synthFadeGain (0 -> 1 fade-in, 1 -> 0 stop)
+                                                                                             |
+                                                                                             v
+                                                                                    preFilterPad (0.65)
+                                                                                             |
+                                                                                             v
+                                                                                    warmthFilter (LPF, Q <= 2.6)
+                                                                                             |
+                                                                                             v
+                                                                                    perceptualGain (equal-loudness dB)
+                                                                                             |
+                                                                                             v
+                                                                                    transitionGain (quintic S-curve swell)
+                                                                                             |
+                                                                                             v
+                                                                                    synthLimiter (thr -14, ratio 8)
+                                                                                             |
+                                                                                             v
+                                                                                    synthFadeGain (40ms in, 65ms dip/out)
                                                                                       |
                                            MIC / FILE sources also enter here ------> v
                                                                              analyser (2048-pt FFT, -96..-6 dB)
@@ -117,9 +120,30 @@ Defined in `shared/waveProbeContract.ts` (`WAVE_PROBE_MODES`) and enforced autho
 | Isochronic Pulse Scale | `1.0×` | `0.25×` |
 | Stereo Width / Pan Rate | `1.0×` / `1.0×` | `0.62×` / `0.35×` |
 | Extra Attenuation | `0 dB` | `-5.5 dB` |
-| Synth Glide Constant | `0.14 s` | `0.45 s` |
+| Synth Glide Constant | `0.14 s` base (`0.28..1.45 s` scaled) | `0.45 s` base (`0.28..1.45 s` scaled) |
 
 Attempted selection of higher-frequency rounds while in `SLEEP` mode is rejected server-side with `HTTP 400`.
+
+### Softened High/Low Transition Timing
+
+To keep switches between bright high-frequency rounds and warm low-frequency rounds smooth and click-free:
+- **Server convergence (`advanceFrequencyConvergence`)**: `alpha = 0.05..0.24` (`SLEEP`) / `0.07..0.32` (`DELIBERATE`).
+- **Round transition morph (`transitionMorphPct`)**: Quintic smootherstep S-curve over a `26%` entry/exit edge window (`0.78` entry floor, `0.80` exit floor; zero slope kink).
+- **Split Web Audio `setTargetAtTime` constants**:
+  - Carrier/sub/beat pitch (`freqTc`): `0.28..1.45 s`
+  - Warmth filter cutoff & Q (`filterTc`): asymmetric — slower rising into bright highs (`1.6× freqTc`), smoother settling into warm lows (`1.35× freqTc`)
+  - Upper harmonic shimmer & pan rate (`shimmerTc`): `1.55× freqTc`
+  - 360° HRTF panner orbit (`panTc`): `0.42..1.85 s` (`1.85× freqTc`)
+  - Round swell (`transitionGain`): `>= 0.55 s` (`2.2× freqTc`)
+  - Waveform crossfade swap: `65 ms` dip to `0.24`, `95 ms` swap, `110 ms` bloom to `1.0`
+
+### 360° HRTF Orbital Field
+
+`computeSpatialOrbitPositions()` in `shared/waveProbeContract.ts` serves as the single source of truth shared by `server.ts`, Web Audio `PannerNode`s (`panningModel: 'HRTF'` with safe `StereoPannerNode` fallback), the Audio tab SVG radar, the WebGL shaders, and the viewport lane overlay:
+- **Antipodal L/R binaural pair**: Always exact `180°` opposites around head center.
+- **Elevated shimmer halo**: Sweeps overhead at `2×` harmonic azimuth.
+- **Sub anchor**: Gently counter-orbits close to center.
+- **Mode safety**: `SPEAKER_ISOCRON` forces `spread360Pct = 0` (dead-front mono, preventing comb filtering); `SLEEP` caps `spread360Pct <= 72%` and `|elevationDeg| <= 14°`.
 
 ---
 
@@ -163,9 +187,27 @@ Raw frequency, waveform, harmonic mix, beat LFO, filter cutoff/Q, and binaural s
 | `GET` | `/api/wave-probe/health` | Lightweight daemon status (`running`, `autonomousSync`, `probeMode`, `listeningProfile`, `carrierHz`, `beatHz`, `filterCutoffHz`, `perceptualTrimDb`, `crystallizationPct`, `digestSha256`, `connectedClients`). |
 | `GET` | `/api/wave-probe/state` | Full current `WaveProbeSnapshot` (`Cache-Control: no-store`). |
 | `GET` | `/api/wave-probe/stream` | Server-Sent Events (`event: wave_round`) emitted every `250 ms` plus `: keepalive` every `15 s`. |
-| `POST` | `/api/wave-probe/cycle` | Validated actions: `advance`, `select` (`roundId`), `set_mode` (`probeMode`), `set_listening_profile` (`listeningProfile`), `toggle_autonomous`, `toggle_running`. Returns `HTTP 400` on invalid actions/IDs or blocked rounds in `SLEEP` mode. |
+| `POST` | `/api/wave-probe/cycle` | Validated actions: `advance`, `select` (`roundId`), `set_mode` (`probeMode`), `set_listening_profile` (`listeningProfile`), `set_personalization` (`personalization`), `toggle_autonomous`, `toggle_running`, `bind_lease`, `revoke_lease`. Returns `HTTP 400` on invalid actions/IDs or blocked rounds in `SLEEP` mode. |
 
 History entries are deduplicated server-side when the latest entry shares the same `cycleIndex`, `roundIndex`, and `digestSha256`, and React list keys include `timestampIso` and index to prevent duplicate-key warnings.
+
+### Probe Personalization Sliders (`localStorage`: `sy4-probe-personalization-v1`)
+
+| Field | Range | Default | Effect |
+| :--- | :---: | :---: | :--- |
+| `spatialSpreadPct` | `0..100%` | `68%` | All-round HRTF depth & antipodal L/R separation |
+| `orbitSpeedPct` | `0..100%` | `36%` | Orbital rotation pace of the binaural dome & halo |
+| `complexityPct` | `0..100%` | `35%` | Harmonics, shimmer, filter Q, stereo width & ripple |
+| `goalDiversionPct` | `0..100%` | `0%` | Bounded departure from active round (mode-clamped) |
+| `diversionBiasPct` | `-100..+100%` | `0%` | Steers diversion calmer (`δ/θ`) or brighter (`β/γ`) |
+| `adaptationRatePct` | `0..100%` | `50%` | Controls glide & convergence speed |
+
+### Audio-Visual Lane Sync (`src/services/audioVisualSync.ts`)
+
+A zero-allocation 60 FPS `AudioVisualDrive` bridge (`localStorage`: `sy4-av-sync-v1`) converts live FFT bands and backend 360° orbit state into smoothed optical modulation without React re-renders:
+- **Progressive band feathering**: Grounded lows (`attack 0.12 s / release 0.34 s`) up to silky highs (`attack 0.23 s / release 0.52 s`), with softer gain damping in `SLEEP` mode (`0.58×`).
+- **Connected visual lanes**: All 4 WebGL raymarch shaders (`u_audio_*`, `u_orbit_left/right`, `u_transition_morph`), `GlslViewport` 2D orbital lane + 7-band micro-arc + Screen Filter Ant overlays, `SubThresholdLatticeCanvas` (moiré + antipodal onset shockwaves), and DOM-ref meters in `AudioControlBar` / `AudioTelemetryPanel`.
+- **User controls**: `AV Sync` master toggle, `Sync Reaction Depth` (`0..100%`), `Orbit Cam`, `Onset Pulse`, and `Lane Arc`.
 
 ---
 
@@ -173,12 +215,15 @@ History entries are deduplicated server-side when the latest entry shares the sa
 
 | File | Responsibility |
 | :--- | :--- |
-| `shared/waveProbeContract.ts` | Erased-type contract shared by Node 22 (`server.ts`) and Vite (`src/`). |
-| `server.ts` | Express async Wave-Round Probe daemon, mode/profile enforcement, SSE stream, and API routes. |
-| `src/services/audioTelemetryService.ts` | Stereo Web Audio engine, safety chain, auto-recovery, click-free fade stop, FFT/telemetry sampler, CSV/JSON export, and `getDiagnostics()`. |
-| `src/hooks/useAudioTelemetry.ts` | Single app-root controller bridging SSE, background coalescing, `MediaSession`, and 60 FPS frame subscribers. |
-| `src/components/AudioControlBar.tsx` | Persistent top audio strip with source toggles, `Deliberate / Sleep` quick toggle, mute/volume, live RMS meter, and probe readout. |
-| `src/components/AudioTelemetryPanel.tsx` | Dedicated **Audio** tab with mode selector, crystallization meter, listening profiles, wave-round grid, oscilloscope/FFT canvas, locked parameter readouts, and history. |
+| `shared/waveProbeContract.ts` | Erased-type contract, bounds clamping, personalization sanitizer, and shared `computeSpatialOrbitPositions()` math. |
+| `shared/probeLeaseDsp.ts` | Fail-closed `DeviceLease`, sample-indexed `WindowCursor`, per-mode band-limited pink calibration (`1–40 Hz` Deliberate / `0.5–8 Hz` Sleep), monotonic `seq` quarantine, and `convergeValue()`. |
+| `server.ts` | Express async Wave-Round Probe daemon, mode/profile/personalization enforcement, quintic transition morph, `bootId` continuity, CORS support (`PROBE_CORS_ORIGINS`), and SSE stream. |
+| `src/services/audioTelemetryService.ts` | Stereo 360° HRTF Web Audio engine, asymmetric glides, `transitionGain`, safety chain, auto-recovery, click-free fade stop, FFT/telemetry sampler, CSV/JSON export, and `getDiagnostics()`. |
+| `src/services/audioVisualSync.ts` | Zero-allocation 60 FPS Audio-Visual Lane Sync bridge (`AudioVisualDrive`) with progressive band feathering, onset detector, and orbit pole projection. |
+| `src/hooks/useAudioTelemetry.ts` | Single app-root controller bridging SSE, lease quarantine, background coalescing, `MediaSession`, personalization sync, and 60 FPS frame / visual-drive subscribers. |
+| `src/components/AudioControlBar.tsx` | Persistent top audio strip with source toggles, `Deliberate / Sleep` quick toggle, **AV Sync** live-pulse toggle, mute/volume, GPU RMS meter, and probe readout. |
+| `src/components/AudioTelemetryPanel.tsx` | Dedicated **Audio** tab with mode selector, crystallization meter, listening profiles, wave-round grid, live 360° orbital SVG radar, **Visual Lane Sync** card, 6 personalization sliders, oscilloscope/FFT canvas, locked readouts, and history. |
+| `scripts/test_probe_lease_dsp.mjs` | 16 automated checks (`npm run test:probe`) covering leases, calibration, bounds, convergence, 360° orbit symmetry, personalization, and AV-sync drive. |
 
 ### Diagnostics Snapshot (`engine.getDiagnostics()`)
 

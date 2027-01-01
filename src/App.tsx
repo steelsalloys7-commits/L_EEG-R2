@@ -292,6 +292,8 @@ export function App() {
               engine.updateField('orbitalYawNorm', yaw);
               engine.updateField('orbitalPitchNorm', pitch);
             }}
+            audioDriveRef={audio.visualDriveRef}
+            avSyncPrefs={audio.avSyncPrefs}
           />
         </div>
 
@@ -420,6 +422,7 @@ export function App() {
                   onToggleAtlasFlag={handleToggleAtlasFlag}
                   onSelectCenterLine={handleSelectCenterLine}
                   onOpenAudioTab={() => engine.updateField('activeTab', 'AUDIO')}
+                  audioDriveRef={audio.visualDriveRef}
                 />
               )}
 
@@ -607,6 +610,7 @@ export function App() {
             else if (bootActive) setBootActive(false);
           }}
           onToast={engine.showToast}
+          audioDriveRef={audio.visualDriveRef}
         />
       )}
     </div>

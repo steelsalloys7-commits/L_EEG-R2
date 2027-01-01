@@ -8,6 +8,11 @@
 - **Build Profile**: `CARGO_BUILD_JOBS=1 | SQLX_OFFLINE=true | MEM_HARDENED=1`
 - **Operational Invariants**: `Ω > Δ > ◈ | MAC=0 | STOP_SERVER=ACTIVE | FAIL_CODE=3`
 
+> **Repository Reconciliation Notice (Active Dual-Track State)**
+> This file retains historical design/specification text (including legacy identifiers `com.aistudio.sy4eeg.vqkxmr`, `minSdk 24`, `Gradle 9.3.1+`, `node server.cjs`, and `scripts/verify_and_package.sh` / `scripts/build_install.sh`, which are **not** present in this checkout). For the **active verified codebase**, see [`README.md`](./README.md) and [`docs/AUDIO_ENGINE_ARCHITECTURE.md`](./docs/AUDIO_ENGINE_ARCHITECTURE.md):
+> - **Web Track**: Express + Vite middleware (`server.ts`, port `3000`, `npm run verify` runs `lint + build + test:probe + check:server`).
+> - **Android Track (`:app`)**: `applicationId = "com.steelsalloys.leeg"`, `minSdk = 29`, `compileSdk = 36`, `targetSdk = 36`, `AGP 8.9.1`, `Gradle 8.11.1`, built via `scripts/android_dev.sh`.
+
 ---
 
 ## 1. The WWWH Operational Matrix

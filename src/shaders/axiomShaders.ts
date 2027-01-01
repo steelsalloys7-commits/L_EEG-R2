@@ -27,6 +27,15 @@ uniform vec3 u_rgb_tint;
 uniform float u_unicritic_drift;
 uniform float u_rot_freq;
 uniform float u_rot_phase;
+uniform float u_audio_bass;
+uniform float u_audio_mid;
+uniform float u_audio_high;
+uniform float u_audio_onset;
+uniform float u_audio_beat;
+uniform vec2 u_orbit_left;
+uniform vec2 u_orbit_right;
+uniform float u_orbit_spread;
+uniform float u_transition_morph;
 `;
 
 export const FS_HEX_REFLEX =
@@ -119,24 +128,26 @@ float evaluateHexReflexLattice(vec3 pos, out float reflexCore, out float boundar
     float cellPhase = fract(sin(dot(cellID, vec2(12.9898, 78.233))) * 43758.5453);
     float localZ = mod(p.z + g_zScroll + cellPhase * Z_PERIOD, Z_PERIOD) - 0.5 * Z_PERIOD;
 
-    float breathWave = sin(g_breath + length(cellID) * 0.85 - pos.z * 1.2);
-    float antiMagRadius = 0.34 + 0.07 * breathWave * u_antimag_pulse;
+    float breathWave = sin(g_breath + length(cellID) * 0.85 - pos.z * 1.2 + u_audio_beat * 1.4);
+    float antiMagRadius = 0.34 + 0.07 * breathWave * u_antimag_pulse + u_audio_bass * 0.09 + u_audio_onset * 0.06;
 
-    float hexDist2D = abs(sdHexagon2D(localXY, antiMagRadius)) - 0.028;
-    float zRingDist = abs(localZ) - (0.18 + 0.06 * sin(g_ring + cellPhase * 6.28));
+    float hexDist2D = abs(sdHexagon2D(localXY, antiMagRadius)) - (0.028 + u_audio_mid * 0.01);
+    float zRingDist = abs(localZ) - (0.18 + 0.06 * sin(g_ring + cellPhase * 6.28) + u_audio_bass * 0.05);
     float latticeSDF = max(hexDist2D, zRingDist);
 
-    float innerStruts = abs(sdHexagon2D(localXY * 2.2, 0.25)) - 0.012;
+    float innerStruts = abs(sdHexagon2D(localXY * 2.2, 0.25 + u_audio_mid * 0.05)) - 0.012;
     latticeSDF = min(latticeSDF, max(innerStruts, abs(localZ) - 0.08));
 
     float radialDist = length(vec3(localXY, localZ * 0.85));
-    reflexCore = exp(-radialDist * radialDist * 18.0) * u_reflex_density;
+    reflexCore = exp(-radialDist * radialDist * 18.0) * (u_reflex_density * (1.0 + u_audio_mid * 0.85 + u_audio_beat * 0.28));
 
     float shieldShell = abs(radialDist - antiMagRadius * 0.85);
-    boundaryShield = smoothstep(0.09, 0.0, shieldShell) * u_antimag_pulse * (0.6 + 0.4 * breathWave);
+    boundaryShield = smoothstep(0.09 + u_audio_high * 0.04, 0.0, shieldShell) * (u_antimag_pulse + u_audio_high * 0.75) * (0.6 + 0.4 * breathWave);
 
     float waveRadius = length(pos.xy) - u_heal_wave * 6.5;
     healGlow = exp(-waveRadius * waveRadius * 4.5) * step(0.01, u_heal_wave) * step(u_heal_wave, 1.4);
+    float onsetRing = length(pos.xy) - (1.0 - clamp(u_audio_onset, 0.0, 1.0)) * 3.8;
+    healGlow += exp(-onsetRing * onsetRing * 5.2) * u_audio_onset * 0.55;
 
     return latticeSDF / u_hex_scale;
 }
@@ -203,6 +214,15 @@ vec3 renderHexReflex(vec2 uv) {
         accumColor.b *= (1.0 - u_unicritic_drift * 0.35);
     }
 
+    // Twin antipodal 360° binaural orbital poles (cyan L / violet R) in lockstep with HRTF audio
+    float poleEnergy = (0.14 + u_audio_bass * 0.34 + u_audio_beat * 0.16) * (0.25 + 0.75 * u_orbit_spread);
+    float dLeft = length(p - u_orbit_left * 0.78);
+    float dRight = length(p - u_orbit_right * 0.78);
+    accumColor += vec3(0.18, 0.88, 1.0) * exp(-dLeft * dLeft * 11.0) * poleEnergy;
+    accumColor += vec3(0.66, 0.42, 1.0) * exp(-dRight * dRight * 11.0) * poleEnergy;
+    accumColor += vec3(0.0, 1.0, 0.68) * exp(-abs(length(p) - (0.58 + u_audio_bass * 0.22)) * 22.0) * (u_audio_high * 0.35 + u_audio_onset * 0.45);
+
+    accumColor *= (0.76 + 0.24 * clamp(u_transition_morph, 0.0, 1.0));
     accumColor = accumColor / (1.0 + accumColor * 0.55);
     accumColor = pow(clamp(accumColor, 0.0, 1.0), vec3(0.88));
     return accumColor;
@@ -231,7 +251,7 @@ float mandelbulbSDF(vec3 pos, out vec4 outColor) {
     vec3 z = pos;
     float dr = 1.0;
     float r = 0.0;
-    float power = (8.0 + sin(u_rot_phase * 0.5) * 1.5) + u_perturbation * 2.5 + u_unicritic_drift * 1.8;
+    float power = (8.0 + sin(u_rot_phase * 0.5) * 1.5) + u_perturbation * 2.5 + u_unicritic_drift * 1.8 + u_audio_bass * 1.35 + u_audio_onset * 0.75;
 
     for (int i = 0; i < 8; i++) {
         r = length(z);
@@ -291,10 +311,16 @@ void main() {
     if (hit) {
         vec3 pos = ro + rd * t;
         vec3 nor = calcNormal(pos);
-        vec3 light = normalize(vec3(0.8, 0.9, -0.6));
-        float diff = max(dot(nor, light), 0.0);
+        vec3 lightL = normalize(vec3(u_orbit_left.x * 1.6, 0.55, u_orbit_left.y * 1.6 - 0.3));
+        vec3 lightR = normalize(vec3(u_orbit_right.x * 1.6, -0.25, u_orbit_right.y * 1.6 - 0.3));
+        float diffL = max(dot(nor, lightL), 0.0);
+        float diffR = max(dot(nor, lightR), 0.0);
+        float rim = pow(clamp(1.0 - max(dot(nor, -rd), 0.0), 0.0, 1.0), 2.6);
         vec3 base = mix(vec3(0.0, 0.9, 1.0), vec3(1.0, 0.1, 0.45), trap.x) * u_rgb_tint;
-        col = base * (0.15 + diff * 1.1 * u_reflex_density);
+        col = base * (0.14 + (diffL + diffR) * 0.58 * (u_reflex_density + u_audio_mid * 0.65));
+        col += vec3(0.18, 0.88, 1.0) * diffL * (0.12 + u_audio_bass * 0.55 + u_audio_beat * 0.22);
+        col += vec3(0.66, 0.42, 1.0) * diffR * (0.12 + u_audio_high * 0.58);
+        col += vec3(0.0, 1.0, 0.68) * rim * (u_audio_onset * 0.95 + u_audio_high * 0.38);
         if (u_heal_wave > 0.01) {
             col = mix(col, vec3(0.0, 1.0, 0.65), clamp(u_heal_wave * 0.5, 0.0, 0.8));
         }
@@ -302,6 +328,7 @@ void main() {
     if (u_unicritic_drift > 0.02) {
         col.r += u_unicritic_drift * 0.25;
     }
+    col *= (0.76 + 0.24 * clamp(u_transition_morph, 0.0, 1.0));
     gl_FragColor = vec4(clamp(col, 0.0, 1.0), 1.0);
 }
 `;
@@ -359,19 +386,23 @@ void main() {
     for (int i = 0; i < 256; i++) {
         if (i >= u_max_steps || t > 6.5) break;
         vec3 pos = ro + rd * t;
-        pos.xy = rot2D(u_rot_phase * 0.35 + pos.z * 0.18) * pos.xy;
+        pos.xy = rot2D(u_rot_phase * 0.35 + pos.z * 0.18 + u_audio_mid * 0.12) * pos.xy;
         float v = voronoi3D(pos * u_hex_scale, cellID);
-        float d = (length(pos) - 1.8) + (1.0 - v) * 0.55;
+        float d = (length(pos) - (1.8 + u_audio_bass * 0.22 + u_audio_onset * 0.12)) + (1.0 - v) * 0.55;
         if (d < 0.0025 * t) {
-            vec3 c = (0.5 + 0.5 * sin(cellID * 2.3 + vec3(0.0, 1.5, 3.1))) * u_rgb_tint;
-            col = c * u_reflex_density * exp(-t * 0.18);
+            vec3 c = (0.5 + 0.5 * sin(cellID * 2.3 + vec3(0.0, 1.5, 3.1) + u_audio_high * 1.2)) * u_rgb_tint;
+            col = c * (u_reflex_density + u_audio_mid * 0.65 + u_audio_beat * 0.25) * exp(-t * 0.18);
             break;
         }
         t += d * 0.55;
     }
+    float vPole = (0.12 + u_audio_bass * 0.36) * (0.25 + 0.75 * u_orbit_spread);
+    col += vec3(0.18, 0.88, 1.0) * exp(-length(p - u_orbit_left * 0.76) * 4.5) * vPole;
+    col += vec3(0.66, 0.42, 1.0) * exp(-length(p - u_orbit_right * 0.76) * 4.5) * vPole;
     if (u_unicritic_drift > 0.02) {
         col.r += u_unicritic_drift * 0.22;
     }
+    col *= (0.76 + 0.24 * clamp(u_transition_morph, 0.0, 1.0));
     gl_FragColor = vec4(clamp(col, 0.0, 1.0), 1.0);
 }
 `;
@@ -450,38 +481,44 @@ void main() {
 
     float fog = fbm2D(p * 1.6 + vec2(t * 0.04, -t * 0.03));
     vec3 col = vec3(0.0, 0.035, 0.07) + cool * fog * 0.12;
-    float radius = 0.72;
+    float radius = 0.72 + u_audio_bass * 0.065 + u_audio_onset * 0.04;
     float boundary = hexDistance(p, radius);
     float inside = 1.0 - smoothstep(-0.004, 0.004, boundary);
     col = mix(col, glass * (0.05 + 0.12 * fbm2D(p * 4.0 + t * 0.05)), inside * 0.7);
-    col += glass * exp(-abs(boundary) * 55.0) * (0.6 + 0.4 * u_antimag_pulse);
-    col += glass * exp(-abs(hexDistance(p, radius * 0.8)) * 90.0) * inside * 0.5;
+    col += glass * exp(-abs(boundary) * 55.0) * (0.6 + 0.4 * u_antimag_pulse + u_audio_bass * 0.75 + u_audio_beat * 0.3);
+    col += glass * exp(-abs(hexDistance(p, radius * 0.8)) * 90.0) * inside * (0.5 + u_audio_mid * 0.55);
 
-    vec2 warped = p + 0.14 * vec2(fbm2D(p * 3.0 + t * 0.1),
+    vec2 warped = p + (0.14 + u_audio_bass * 0.05) * vec2(fbm2D(p * 3.0 + t * 0.1),
                                    fbm2D(p * 3.0 + 7.0 - t * 0.1));
-    vec3 voronoi = crystalVoronoi(warped * (1.5 + u_hex_scale * 1.5), t * 0.35);
-    float vein = exp(-(voronoi.y - voronoi.x) * 13.0);
+    vec3 voronoi = crystalVoronoi(warped * (1.5 + u_hex_scale * 1.5), t * 0.35 + u_audio_mid * 0.45);
+    float vein = exp(-(voronoi.y - voronoi.x) * (13.0 - u_audio_mid * 2.5));
     float radial = 1.0 - smoothstep(0.0, 1.0, length(p) * 1.15);
-    float pulse = 0.65 + 0.35 * sin(t * 2.0 - length(p) * 9.0 + voronoi.z * 6.2831);
+    float pulse = 0.65 + 0.35 * sin(t * 2.0 - length(p) * 9.0 + voronoi.z * 6.2831 + u_audio_beat * 1.6);
     float node = exp(-voronoi.x * voronoi.x * 160.0) *
                  (0.5 + 0.5 * sin(t * 3.0 + voronoi.z * 40.0));
-    vec3 fx = veinColor * vein * (radial + 0.25) * pulse +
-              vec3(1.0) * node * 0.9 + mix(cool, warm, palette) * node * 0.5;
+    vec3 fx = veinColor * vein * (radial + 0.25) * pulse * (1.0 + u_audio_mid * 0.85) +
+              vec3(1.0) * node * (0.9 + u_audio_high * 0.95) + mix(cool, warm, palette) * node * 0.5;
 
     float r = length(p);
     float angle = atan(p.y, p.x) + u_rot_phase;
     float spiralLine = abs(fract((log(max(r, 0.0001)) / 0.3063 - angle) / 6.28318 + 0.5) - 0.5);
     float spiral = exp(-spiralLine * 6.28318 * 0.3063 * r * 85.0) *
                    smoothstep(0.0, 0.04, r) * (1.0 - smoothstep(0.5, 0.68, r));
-    fx += veinColor * spiral * 0.65 * u_antimag_pulse;
+    fx += veinColor * spiral * (0.65 + u_audio_high * 0.7) * (u_antimag_pulse + u_audio_beat * 0.4);
     col += fx * inside * u_reflex_density;
 
     vec2 orbitPoint = mat2(cos(0.5), -sin(0.5), sin(0.5), cos(0.5)) * p;
     float orbit = exp(-abs(length(orbitPoint * vec2(1.0, 2.4)) - 0.95) * 70.0) *
                   (0.5 + 0.5 * sin(atan(orbitPoint.y, orbitPoint.x) * 30.0 + t * 2.0));
-    col += mix(cool, warm, palette) * orbit * 0.5;
-    col = 1.0 - exp(-col * 1.35);
+    col += mix(cool, warm, palette) * orbit * (0.5 + u_audio_high * 0.6);
+
+    float cPole = (0.14 + u_audio_bass * 0.38 + u_audio_onset * 0.35) * (0.25 + 0.75 * u_orbit_spread);
+    col += vec3(0.18, 0.88, 1.0) * exp(-length(p - u_orbit_left * 0.72) * 5.2) * cPole;
+    col += vec3(0.66, 0.42, 1.0) * exp(-length(p - u_orbit_right * 0.72) * 5.2) * cPole;
+
+    col = 1.0 - exp(-col * (1.35 + u_audio_onset * 0.35));
     col *= 1.0 - 0.45 * dot(p * 0.6, p * 0.6);
+    col *= (0.76 + 0.24 * clamp(u_transition_morph, 0.0, 1.0));
     gl_FragColor = vec4(clamp(col, 0.0, 1.0), 1.0);
 }
 `;

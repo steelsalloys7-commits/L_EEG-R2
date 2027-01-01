@@ -15,9 +15,9 @@ This repository maintains **two clearly separated tracks** side by side:
 ## Web Reference Track Features
 
 - **WebGL Raymarch Viewport & Lattice II**: Four compiled GLSL shaders (`Hex Reflex Core`, `Mandelbulb 3D`, `Voronoi Lattice`, `Crystal Neural`) plus the interactive **Sub-Threshold Lattice II** loading, processing, and ambient overlay.
-- **9 HUD Subsystems**: `Tunnel`, `EEG / RGB`, `Unicritic`, `Codex`, `SPECT`, `Control`, `OFSM` (exact Three-OFSM model + client BFS verifier), `Ops` (3-Step Auto-Updater simulator + **Android Compatibility Matrix**), and `Assist` (cross-compatible local Assistant pipeline with auto-detected device profile, manual per-device overrides, `SpeechSynthesis` TTS, STT with text fallback, Local Menu AI, and User Approval Gate).
+- **10 HUD Subsystems**: `Tunnel`, `Audio`, `EEG / RGB`, `Unicritic`, `Codex`, `SPECT`, `Control`, `OFSM` (exact Three-OFSM model + client BFS verifier), `Ops` (3-Step Auto-Updater simulator + **Android Compatibility Matrix**), and `Assist` (cross-compatible local Assistant pipeline with auto-detected device profile, manual per-device overrides, `SpeechSynthesis` TTS, STT with text fallback, Local Menu AI, and User Approval Gate).
 - **Preset & Export Hub**: Built-in and custom `localStorage` presets with `.json`, `.csv`, and `.md` exports (including the native Android API 29–36 reconciliation summary).
-- **Live Web Audio Engine & Backend Wave-Round Probe** (`Audio` tab + persistent audio bar): Background-optimized offline Web Audio stereo binaural/isochronic engine (`latencyHint: 'playback'`, anti-crackle master limiter + 2× soft-clip guard, `MediaSession` lock-screen controls, auto-resume) locked to the Express async SSE Wave-Round Probe (`server.ts`) with **Deliberate Focus** and **Overnight Sleep** modes, 4 listening profiles, 2048-pt FFT oscilloscope, 7-band peak-hold meters, and `.csv`/`.json` export. See [Audio Engine & Wave-Round Probe Architecture](./docs/AUDIO_ENGINE_ARCHITECTURE.md).
+- **Live Web Audio Engine, 360° HRTF Orbit & Audio-Visual Lane Sync** (`Audio` tab + persistent audio bar): Background-optimized offline Web Audio stereo binaural/isochronic engine (`latencyHint: 'playback'`, anti-crackle master limiter + 2× soft-clip guard, `MediaSession` lock-screen controls, auto-resume) locked to the Express async SSE Wave-Round Probe (`server.ts`) with **Deliberate Focus** and **Overnight Sleep** modes, 4 listening profiles (with mono-safe speaker collapse), **360° HRTF antipodal orbital panning**, **quintic S-curve softened transitions**, 6 **Probe Personalization** sliders (`360° Spread`, `Orbit Speed`, `Complexity`, `Goal Diversion`, `Diversion Bias`, `Adaptation Rate`), fail-closed **DeviceLease** DSP calibration (`shared/probeLeaseDsp.ts`), zero-allocation **Audio-Visual Lane Sync** driving all 4 WebGL shaders + viewport orbital lane overlay + Sub-Threshold Lattice II, 2048-pt FFT oscilloscope, 7-band peak-hold meters, and `.csv`/`.json` export. See [Audio Engine & Wave-Round Probe Architecture](./docs/AUDIO_ENGINE_ARCHITECTURE.md).
 
 ## Native Android Foundation (`:app`, P0–P1 + Assistant Contracts)
 
@@ -36,10 +36,13 @@ This repository maintains **two clearly separated tracks** side by side:
 
 ```bash
 npm install
-npm run dev      # Starts Vite dev server on http://0.0.0.0:3000
-npm run lint     # Type-checks client (tsconfig.json) and server + shared contracts (tsconfig.server.json)
-npm run build    # Builds production bundle into ./dist
-npm run preview  # Previews production bundle
+npm run dev          # Starts Express + Vite middleware (tsx server.ts) on http://0.0.0.0:3000
+npm run lint         # Type-checks client (tsconfig.json) and server + shared contracts (tsconfig.server.json)
+npm run build        # Builds production bundle into ./dist
+npm run test:probe   # Runs 16 automated DSP, lease, orbit, personalization & AV-sync checks
+npm run check:server # Runs Express wave-probe server smoke check
+npm run verify       # Runs lint + build + test:probe + check:server
+npm run preview      # Previews static production bundle
 ```
 
 ### Native Android (`:app`, requires Android SDK + JDK 17 + Gradle 8.11.1 or CI)

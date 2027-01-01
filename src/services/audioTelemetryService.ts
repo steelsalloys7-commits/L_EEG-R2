@@ -14,8 +14,12 @@
 
 import {
   clampTargetToModeBounds,
+  computeSpatialOrbitPositions,
   type ProbeContinuityState,
   type ProbeModeId,
+  type SpatialPoint3D,
+  type TwoPhaseSyncCalibration,
+  type TwoPhaseSyncStage,
   type WaveProbeSynthTarget,
 } from '../../shared/waveProbeContract';
 import {
@@ -78,6 +82,7 @@ export interface AudioSynthLockOptions {
   monitorEnabled: boolean;
   monitorGain: number; // 0..0.45
   probeMode?: ProbeModeId; // optional additive mode bound enforcement
+  syncCalibration?: TwoPhaseSyncCalibration; // optional 2-phase modality transition envelope
 }
 
 export const DEFAULT_AUDIO_BANDS: ReadonlyArray<{
@@ -149,6 +154,8 @@ export interface AudioEngineDiagnostics {
   boundClamped?: boolean;
   convergenceErrorHz?: number;
   continuityState?: ProbeContinuityState;
+  syncStage?: TwoPhaseSyncStage;
+  syncPct?: number;
 }
 
 export interface AudioTelemetryEngine {
@@ -191,16 +198,19 @@ export function createAudioTelemetryEngine(fftSize = 2048): AudioTelemetryEngine
 
   let leftGain: GainNode | null = null;
   let rightGain: GainNode | null = null;
-  let leftPanner: StereoPannerNode | null = null;
-  let rightPanner: StereoPannerNode | null = null;
+  let leftPanner: PannerNode | StereoPannerNode | null = null;
+  let rightPanner: PannerNode | StereoPannerNode | null = null;
   let subGain: GainNode | null = null;
+  let subPanner: PannerNode | null = null;
   let harmonicGain: GainNode | null = null;
-  let shimmerPanner: StereoPannerNode | null = null;
+  let shimmerPanner: PannerNode | StereoPannerNode | null = null;
   let panDepthGain: GainNode | null = null;
   let pulseGain: GainNode | null = null;
   let beatDepthGain: GainNode | null = null;
   let warmthFilter: BiquadFilterNode | null = null;
   let perceptualGain: GainNode | null = null;
+  let transitionGain: GainNode | null = null;
+  let syncCalGain: GainNode | null = null;
   let limiter: DynamicsCompressorNode | null = null;
 
   // Shared master output anti-clip chain (protects SYNTH and FILE from volume crackles)
@@ -238,6 +248,8 @@ export function createAudioTelemetryEngine(fftSize = 2048): AudioTelemetryEngine
   let lastBoundClamped = false;
   let lastConvergenceErrorHz = 0;
   let lastContinuityState: ProbeContinuityState = 'HOLDING';
+  let lastSyncStage: TwoPhaseSyncStage = 'IDLE';
+  let lastSyncPct = 100;
 
   const clearWaveformSwapTimer = () => {
     if (waveformSwapTimer !== null && typeof window !== 'undefined') {
@@ -377,6 +389,7 @@ export function createAudioTelemetryEngine(fftSize = 2048): AudioTelemetryEngine
       leftPanner,
       rightPanner,
       subGain,
+      subPanner,
       harmonicGain,
       shimmerPanner,
       panDepthGain,
@@ -385,6 +398,8 @@ export function createAudioTelemetryEngine(fftSize = 2048): AudioTelemetryEngine
       preFilterPad,
       warmthFilter,
       perceptualGain,
+      transitionGain,
+      syncCalGain,
       limiter,
       synthFadeGain,
     ]) {
@@ -405,6 +420,7 @@ export function createAudioTelemetryEngine(fftSize = 2048): AudioTelemetryEngine
     leftPanner = null;
     rightPanner = null;
     subGain = null;
+    subPanner = null;
     harmonicGain = null;
     shimmerPanner = null;
     panDepthGain = null;
@@ -413,6 +429,8 @@ export function createAudioTelemetryEngine(fftSize = 2048): AudioTelemetryEngine
     preFilterPad = null;
     warmthFilter = null;
     perceptualGain = null;
+    transitionGain = null;
+    syncCalGain = null;
     limiter = null;
     synthFadeGain = null;
 
@@ -497,6 +515,15 @@ export function createAudioTelemetryEngine(fftSize = 2048): AudioTelemetryEngine
     const filterQ = bounded.filterQ;
     const perceptualLinear = Math.pow(10, bounded.perceptualTrimDb / 20);
 
+    // 360° HRTF orbit coordinates & smooth transition envelope
+    const azimuthDeg = Number.isFinite(l.azimuthDeg) ? l.azimuthDeg! : 0;
+    const elevationDeg = Number.isFinite(l.elevationDeg) ? l.elevationDeg! : 0;
+    const spread360Pct = Number.isFinite(l.spread360Pct) ? l.spread360Pct! : width * 100;
+    const orbitRadiusM = Number.isFinite(l.orbitRadiusM) ? l.orbitRadiusM! : 1.8;
+    const transitionMorphPct = Number.isFinite(l.transitionMorphPct) ? l.transitionMorphPct! : 100;
+    const orbit = computeSpatialOrbitPositions(azimuthDeg, elevationDeg, spread360Pct, orbitRadiusM);
+    const transitionLinear = Math.max(0.76, Math.min(1, 0.84 + 0.16 * (transitionMorphPct / 100)));
+
     lastBoundClamped = bounded.wasClamped;
     lastConvergenceErrorHz = bounded.convergenceErrorHz;
     lastContinuityState = bounded.wasClamped ? 'CONVERGING' : 'LOCKED';
@@ -517,8 +544,47 @@ export function createAudioTelemetryEngine(fftSize = 2048): AudioTelemetryEngine
       cutoffHz,
       filterQ,
       perceptualLinear,
+      transitionLinear,
+      orbit,
       waveform: bounded.waveform,
     };
+  };
+
+  const createHrtfPanner = (audioCtx: AudioContext): PannerNode | null => {
+    if (typeof audioCtx.createPanner !== 'function') return null;
+    try {
+      const p = audioCtx.createPanner();
+      p.panningModel = 'HRTF';
+      p.distanceModel = 'inverse';
+      p.refDistance = 1;
+      p.maxDistance = 10;
+      p.rolloffFactor = 0.65;
+      p.coneInnerAngle = 360;
+      p.coneOuterAngle = 360;
+      p.coneOuterGain = 1;
+      return p;
+    } catch {
+      return null;
+    }
+  };
+
+  const applyPannerPoint = (
+    panner: PannerNode | StereoPannerNode | null,
+    point: SpatialPoint3D,
+    stereoFallback: number,
+    now: number,
+    tc: number
+  ) => {
+    if (!panner) return;
+    if ('positionX' in panner && panner.positionX) {
+      if (Number.isFinite(point.x)) panner.positionX.setTargetAtTime(point.x, now, tc);
+      if (Number.isFinite(point.y)) panner.positionY.setTargetAtTime(point.y, now, tc);
+      if (Number.isFinite(point.z)) panner.positionZ.setTargetAtTime(point.z, now, tc);
+    } else if ('setPosition' in panner && typeof panner.setPosition === 'function') {
+      panner.setPosition(point.x, point.y, point.z);
+    } else if ('pan' in panner && Number.isFinite(stereoFallback)) {
+      panner.pan.setTargetAtTime(Math.max(-1, Math.min(1, stereoFallback)), now, tc);
+    }
   };
 
   const startSynth = async (opts: AudioSynthLockOptions) => {
@@ -526,40 +592,56 @@ export function createAudioTelemetryEngine(fftSize = 2048): AudioTelemetryEngine
     const { ctx: audioCtx, analyser: node } = await ensureContext();
     const p = computeListeningGraphParams(opts.target, opts.trimOffsetHz, opts.probeMode ?? 'DELIBERATE');
 
-    // Stereo binaural carrier pair (headroom-staged so L+R+sub+shimmer stay clean)
+    // Configure listener orientation safely for consistent 360° HRTF head-center framing
+    if (audioCtx.listener && 'forwardX' in audioCtx.listener && audioCtx.listener.forwardX) {
+      try {
+        audioCtx.listener.forwardX.value = 0;
+        audioCtx.listener.forwardY.value = 0;
+        audioCtx.listener.forwardZ.value = -1;
+        audioCtx.listener.upX.value = 0;
+        audioCtx.listener.upY.value = 1;
+        audioCtx.listener.upZ.value = 0;
+      } catch {
+        // Ignore read-only listener properties in legacy implementations
+      }
+    }
+
+    // Stereo binaural carrier pair with 360° HRTF antipodal orbiting (StereoPanner fallback)
     const leftOsc = audioCtx.createOscillator();
     leftOsc.type = p.waveform;
     leftOsc.frequency.value = p.leftHz;
     const lGain = audioCtx.createGain();
-    lGain.gain.value = 0.24;
-    const lPan = audioCtx.createStereoPanner();
-    lPan.pan.value = -p.width;
+    lGain.gain.value = 0.25;
+    const lPan: PannerNode | StereoPannerNode = createHrtfPanner(audioCtx) ?? audioCtx.createStereoPanner();
+    applyPannerPoint(lPan, p.orbit.left, -p.width, audioCtx.currentTime, 0.01);
 
     const rightOsc = audioCtx.createOscillator();
     rightOsc.type = p.waveform;
     rightOsc.frequency.value = p.rightHz;
     const rGain = audioCtx.createGain();
-    rGain.gain.value = 0.24;
-    const rPan = audioCtx.createStereoPanner();
-    rPan.pan.value = p.width;
+    rGain.gain.value = 0.25;
+    const rPan: PannerNode | StereoPannerNode = createHrtfPanner(audioCtx) ?? audioCtx.createStereoPanner();
+    applyPannerPoint(rPan, p.orbit.right, p.width, audioCtx.currentTime, 0.01);
 
-    // Warm sub-octave sine grounding bed
+    // Warm sub-octave sine grounding bed with gentle counterweight orbit
     const subOsc = audioCtx.createOscillator();
     subOsc.type = 'sine';
     subOsc.frequency.value = p.subHz;
     const sGain = audioCtx.createGain();
     sGain.gain.value = p.subLevel;
+    const sPan = createHrtfPanner(audioCtx);
+    if (sPan) applyPannerPoint(sPan, p.orbit.sub, 0, audioCtx.currentTime, 0.01);
 
-    // Drifting harmonic fifth shimmer oscillator
+    // Elevated 360° harmonic fifth shimmer halo oscillator
     const harmOsc = audioCtx.createOscillator();
     harmOsc.type = 'sine';
     harmOsc.frequency.value = p.shimmerHz;
     const hGain = audioCtx.createGain();
     hGain.gain.value = p.shimmerLevel;
-    const shPan = audioCtx.createStereoPanner();
-    shPan.pan.value = 0;
+    const shPan: PannerNode | StereoPannerNode = createHrtfPanner(audioCtx) ?? audioCtx.createStereoPanner();
+    applyPannerPoint(shPan, p.orbit.shimmer, 0, audioCtx.currentTime, 0.01);
 
-    // Slow stereo drift LFO for harmonic shimmer
+    // Slow stereo drift LFO (drives fallback StereoPanner & keeps gentle shimmer motion)
     const panLfo = audioCtx.createOscillator();
     panLfo.type = 'sine';
     panLfo.frequency.value = p.panRateHz;
@@ -579,7 +661,7 @@ export function createAudioTelemetryEngine(fftSize = 2048): AudioTelemetryEngine
     const filterPad = audioCtx.createGain();
     filterPad.gain.value = 0.65;
 
-    // Warmth low-pass filter, equal-loudness trim, and soft peak limiter
+    // Warmth low-pass filter, equal-loudness trim, smooth transition morph, and peak limiter
     const filter = audioCtx.createBiquadFilter();
     filter.type = 'lowpass';
     filter.frequency.value = p.cutoffHz;
@@ -587,6 +669,15 @@ export function createAudioTelemetryEngine(fftSize = 2048): AudioTelemetryEngine
 
     const eqGain = audioCtx.createGain();
     eqGain.gain.value = p.perceptualLinear;
+
+    const morphGain = audioCtx.createGain();
+    morphGain.gain.value = p.transitionLinear;
+
+    const calGain = audioCtx.createGain();
+    calGain.gain.value =
+      opts.syncCalibration && opts.syncCalibration.enabled
+        ? Math.max(0.5, Math.min(1, opts.syncCalibration.envelopeGain))
+        : 1;
 
     const comp = audioCtx.createDynamicsCompressor();
     comp.threshold.value = -14;
@@ -599,7 +690,7 @@ export function createAudioTelemetryEngine(fftSize = 2048): AudioTelemetryEngine
     const fadeGain = audioCtx.createGain();
     fadeGain.gain.value = 0;
 
-    // Connect stereo listening graph
+    // Connect 360° binaural listening graph
     leftOsc.connect(lGain);
     lGain.connect(lPan);
     lPan.connect(pGain);
@@ -609,14 +700,21 @@ export function createAudioTelemetryEngine(fftSize = 2048): AudioTelemetryEngine
     rPan.connect(pGain);
 
     subOsc.connect(sGain);
-    sGain.connect(pGain);
+    if (sPan) {
+      sGain.connect(sPan);
+      sPan.connect(pGain);
+    } else {
+      sGain.connect(pGain);
+    }
 
     harmOsc.connect(hGain);
     hGain.connect(shPan);
     shPan.connect(pGain);
 
-    panLfo.connect(pDepth);
-    pDepth.connect(shPan.pan);
+    if ('pan' in shPan) {
+      panLfo.connect(pDepth);
+      pDepth.connect(shPan.pan);
+    }
 
     beatLfo.connect(lfoDepth);
     lfoDepth.connect(pGain.gain);
@@ -624,7 +722,9 @@ export function createAudioTelemetryEngine(fftSize = 2048): AudioTelemetryEngine
     pGain.connect(filterPad);
     filterPad.connect(filter);
     filter.connect(eqGain);
-    eqGain.connect(comp);
+    eqGain.connect(morphGain);
+    morphGain.connect(calGain);
+    calGain.connect(comp);
     comp.connect(fadeGain);
     fadeGain.connect(node);
 
@@ -648,6 +748,7 @@ export function createAudioTelemetryEngine(fftSize = 2048): AudioTelemetryEngine
     leftPanner = lPan;
     rightPanner = rPan;
     subGain = sGain;
+    subPanner = sPan;
     harmonicGain = hGain;
     shimmerPanner = shPan;
     panDepthGain = pDepth;
@@ -656,6 +757,8 @@ export function createAudioTelemetryEngine(fftSize = 2048): AudioTelemetryEngine
     preFilterPad = filterPad;
     warmthFilter = filter;
     perceptualGain = eqGain;
+    transitionGain = morphGain;
+    syncCalGain = calGain;
     limiter = comp;
     synthFadeGain = fadeGain;
     sourceNode = fadeGain;
@@ -687,24 +790,60 @@ export function createAudioTelemetryEngine(fftSize = 2048): AudioTelemetryEngine
       return;
     }
     const now = ctx.currentTime;
-    const tc = Math.max(0.08, Math.min(0.8, Number.isFinite(opts.target.synthGlideSec) ? opts.target.synthGlideSec : 0.14));
+    const syncCal = opts.syncCalibration;
+    const calActive = Boolean(
+      syncCal &&
+      syncCal.enabled &&
+      (syncCal.stage === 'PHASE1_QUIESCE' || syncCal.stage === 'PHASE2_LOCK')
+    );
+    const inPhase1 = Boolean(calActive && syncCal?.stage === 'PHASE1_QUIESCE');
+    const inPhase2 = Boolean(calActive && syncCal?.stage === 'PHASE2_LOCK');
+
+    lastSyncStage = syncCal ? syncCal.stage : 'IDLE';
+    lastSyncPct = syncCal ? syncCal.overallPct : 100;
+
+    const rawGlide = Number.isFinite(opts.target.synthGlideSec) ? opts.target.synthGlideSec : 0.32;
+    const p2TauSec = inPhase2 && syncCal ? Math.max(0.24, (syncCal.phase2DurationMs / 1000) * 0.42) : rawGlide * 1.15;
+    const freqTc = Math.max(0.26, Math.min(1.55, inPhase1 ? Math.max(0.38, rawGlide * 1.35) : p2TauSec));
+    const shimmerTc = Math.max(0.45, Math.min(1.95, freqTc * 1.55));
     const p = computeListeningGraphParams(opts.target, opts.trimOffsetHz, opts.probeMode ?? 'DELIBERATE');
 
-    const safeTarget = (param: AudioParam, value: number) => {
+    const calGainTarget = calActive && syncCal
+      ? Math.max(0.55, Math.min(1, syncCal.envelopeGain))
+      : 1;
+    const calCutoffDamp = calActive && syncCal
+      ? Math.max(0.58, Math.min(1, syncCal.cutoffDamp))
+      : 1;
+    const dampedCutoffHz = Math.max(180, p.cutoffHz * calCutoffDamp);
+
+    // Asymmetric filter glide: extra gentle rise into bright highs, smooth fall back to warm lows
+    const filterTc = dampedCutoffHz > warmthFilter.frequency.value
+      ? Math.max(0.48, Math.min(2.1, freqTc * 1.6))
+      : Math.max(0.36, Math.min(1.85, inPhase1 ? 0.28 : freqTc * 1.35));
+
+    const safeTarget = (param: AudioParam, value: number, timeConstant = freqTc) => {
       if (Number.isFinite(value)) {
-        param.setTargetAtTime(value, now, tc);
+        param.setTargetAtTime(value, now, timeConstant);
       }
     };
 
-    // Click-free waveform swap: briefly dip synthFadeGain before switching oscillator shape
+    // Dedicated 2-phase modality calibration gain envelope (decoupled from round morph)
+    if (syncCalGain) {
+      const calGainTc = inPhase1 ? 0.1 : inPhase2 ? 0.18 : 0.24;
+      safeTarget(syncCalGain.gain, calGainTarget, calGainTc);
+    }
+
+    // Velvety crossfade waveform swap: aligned directly into Phase 1 dip when calibrating
     if (oscLeft.type !== p.waveform || oscRight.type !== p.waveform) {
       const targetLeft = oscLeft;
       const targetRight = oscRight;
       const targetFade = synthFadeGain;
       const nextWave = p.waveform;
+      const dipTarget = inPhase1 ? 0.42 : 0.24;
+      const swapDelayMs = inPhase1 ? 65 : 95;
       clearWaveformSwapTimer();
       if (targetFade) {
-        targetFade.gain.setTargetAtTime(0.08, now, 0.008);
+        targetFade.gain.setTargetAtTime(dipTarget, now, inPhase1 ? 0.045 : 0.065);
       }
       waveformSwapTimer = window.setTimeout(() => {
         waveformSwapTimer = null;
@@ -712,30 +851,37 @@ export function createAudioTelemetryEngine(fftSize = 2048): AudioTelemetryEngine
           targetLeft.type = nextWave;
           targetRight.type = nextWave;
           if (targetFade && ctx) {
-            targetFade.gain.setTargetAtTime(1, ctx.currentTime, 0.024);
+            targetFade.gain.setTargetAtTime(1, ctx.currentTime, inPhase1 ? 0.13 : 0.11);
           }
         }
-      }, 22);
+      }, swapDelayMs);
     }
 
-    safeTarget(oscLeft.frequency, p.leftHz);
-    safeTarget(oscRight.frequency, p.rightHz);
-    safeTarget(oscSub.frequency, p.subHz);
-    safeTarget(oscHarmonic.frequency, p.shimmerHz);
-    safeTarget(oscBeat.frequency, p.beatHz);
-    safeTarget(oscPan.frequency, p.panRateHz);
+    safeTarget(oscLeft.frequency, p.leftHz, freqTc);
+    safeTarget(oscRight.frequency, p.rightHz, freqTc);
+    safeTarget(oscSub.frequency, p.subHz, freqTc * 1.25);
+    safeTarget(oscHarmonic.frequency, p.shimmerHz, shimmerTc);
+    safeTarget(oscBeat.frequency, p.beatHz, freqTc * 1.2);
+    safeTarget(oscPan.frequency, p.panRateHz, shimmerTc);
 
-    safeTarget(leftPanner.pan, -p.width);
-    safeTarget(rightPanner.pan, p.width);
-    safeTarget(panDepthGain.gain, p.panDepth);
-    safeTarget(subGain.gain, p.subLevel);
-    safeTarget(harmonicGain.gain, p.shimmerLevel);
-    safeTarget(pulseGain.gain, p.pulseBase);
-    safeTarget(beatDepthGain.gain, p.modDepth);
+    const panTc = Math.max(0.42, Math.min(1.85, freqTc * (inPhase2 ? 1.55 : 1.85)));
+    applyPannerPoint(leftPanner, p.orbit.left, -p.width, now, panTc);
+    applyPannerPoint(rightPanner, p.orbit.right, p.width, now, panTc);
+    if (subPanner) applyPannerPoint(subPanner, p.orbit.sub, 0, now, panTc * 1.25);
+    applyPannerPoint(shimmerPanner, p.orbit.shimmer, 0, now, panTc * 1.15);
 
-    safeTarget(warmthFilter.frequency, p.cutoffHz);
-    safeTarget(warmthFilter.Q, p.filterQ);
-    safeTarget(perceptualGain.gain, p.perceptualLinear);
+    safeTarget(panDepthGain.gain, p.panDepth, shimmerTc);
+    safeTarget(subGain.gain, p.subLevel, freqTc * 1.35);
+    safeTarget(harmonicGain.gain, p.shimmerLevel * (inPhase1 ? 0.72 : 1), shimmerTc);
+    safeTarget(pulseGain.gain, p.pulseBase, freqTc * 1.35);
+    safeTarget(beatDepthGain.gain, p.modDepth, freqTc * 1.45);
+
+    safeTarget(warmthFilter.frequency, dampedCutoffHz, filterTc);
+    safeTarget(warmthFilter.Q, p.filterQ, filterTc);
+    safeTarget(perceptualGain.gain, p.perceptualLinear, Math.max(0.45, freqTc * 1.4));
+    if (transitionGain && Number.isFinite(p.transitionLinear)) {
+      transitionGain.gain.setTargetAtTime(p.transitionLinear, now, Math.max(0.55, freqTc * 2.2));
+    }
 
     setMonitor(opts.monitorEnabled, opts.monitorGain);
   };
@@ -826,6 +972,7 @@ export function createAudioTelemetryEngine(fftSize = 2048): AudioTelemetryEngine
         leftPanner,
         rightPanner,
         subGain,
+        subPanner,
         harmonicGain,
         shimmerPanner,
         panDepthGain,
@@ -834,6 +981,8 @@ export function createAudioTelemetryEngine(fftSize = 2048): AudioTelemetryEngine
         preFilterPad,
         warmthFilter,
         perceptualGain,
+        transitionGain,
+        syncCalGain,
         limiter,
         synthFadeGain,
       ];
@@ -854,6 +1003,7 @@ export function createAudioTelemetryEngine(fftSize = 2048): AudioTelemetryEngine
       leftPanner = null;
       rightPanner = null;
       subGain = null;
+      subPanner = null;
       harmonicGain = null;
       shimmerPanner = null;
       panDepthGain = null;
@@ -862,6 +1012,8 @@ export function createAudioTelemetryEngine(fftSize = 2048): AudioTelemetryEngine
       preFilterPad = null;
       warmthFilter = null;
       perceptualGain = null;
+      transitionGain = null;
+      syncCalGain = null;
       limiter = null;
       synthFadeGain = null;
       sourceNode = null;
@@ -1060,6 +1212,8 @@ export function createAudioTelemetryEngine(fftSize = 2048): AudioTelemetryEngine
       boundClamped: lastBoundClamped,
       convergenceErrorHz: lastConvergenceErrorHz,
       continuityState: lastContinuityState,
+      syncStage: lastSyncStage,
+      syncPct: lastSyncPct,
     }),
     getFileState: () => ({
       name: fileName,

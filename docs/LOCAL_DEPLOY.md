@@ -1,5 +1,7 @@
 # Local Deploy — Definition
 
+> **Reconciliation Notice**: Sections below reference historical identifiers (`com.aistudio.sy4eeg.vqkxmr`, API `24+`, `Gradle 9.3.1`, `server.cjs`, `odm_stack_ctl.sh`, `verify_and_package.sh`, `build_install.sh`) that are **not present** in this repository root. In the active dual-track checkout, the web server runs via `npm run dev` / `npm start` (`server.ts` on port `3000`, verified via `npm run verify`), and the Android `:app` module uses `applicationId = "com.steelsalloys.leeg"`, `minSdk = 29`, `targetSdk = 36`, `Gradle 8.11.1`, and `scripts/android_dev.sh`. See [`README.md`](../README.md).
+
 "Local deploy" means running the project **only on devices you control, with no cloud dependency and no exposure beyond loopback** unless you explicitly opt in. It has three independent parts.
 
 | Part | What is deployed | Where | Network |

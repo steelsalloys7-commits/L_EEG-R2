@@ -660,22 +660,27 @@ export const AssistantTab: React.FC<AssistantTabProps> = ({ callbacks, onToast }
 
         {overrides.ttsEnabled && profile.ttsAvailable && (
           <div className="mb-3 grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-            <div>
-              <div className="flex items-center justify-between text-[10px] mb-1">
-                <span className="text-slate-400">TTS Speech Rate</span>
-                <span className="font-mono-tech text-cyan-200 tabular-nums">
+            <div className="min-w-0 space-y-1">
+              <div className="flex items-center justify-between gap-2 text-[10px]">
+                <label htmlFor="assistant-tts-rate" className="truncate text-slate-400">
+                  TTS Speech Rate
+                </label>
+                <span className="shrink-0 whitespace-nowrap font-mono-tech text-cyan-200 tabular-nums">
                   {overrides.ttsRate.toFixed(1)}×
                 </span>
               </div>
-              <input
-                type="range"
-                min={0.7}
-                max={1.4}
-                step={0.1}
-                value={overrides.ttsRate}
-                onChange={(e) => updateOverrides({ ttsRate: Number(e.target.value) })}
-                className="axiom-slider w-full"
-              />
+              <div className="flex h-6 items-center">
+                <input
+                  id="assistant-tts-rate"
+                  type="range"
+                  min={0.7}
+                  max={1.4}
+                  step={0.1}
+                  value={overrides.ttsRate}
+                  onChange={(e) => updateOverrides({ ttsRate: Number(e.target.value) })}
+                  className="axiom-slider"
+                />
+              </div>
             </div>
             {voices.length > 0 && (
               <label className="block space-y-1">

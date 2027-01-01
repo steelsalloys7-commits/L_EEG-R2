@@ -60,23 +60,37 @@ export const SliderRow: React.FC<{
   step: number;
   onChange: (val: number) => void;
   colorClass?: '' | 'pink' | 'green' | 'amber' | 'purple';
-}> = ({ label, valueText, value, min, max, step, onChange, colorClass = '' }) => (
-  <div className="space-y-1">
-    <div className="flex items-center justify-between text-[11px]">
-      <span className="text-[#94A3B8]">{label}</span>
-      <span className="font-mono-tech font-semibold text-[#E2E8F0]">{valueText}</span>
+}> = ({ label, valueText, value, min, max, step, onChange, colorClass = '' }) => {
+  const inputId = React.useId();
+  const safeVal = Number.isFinite(value) ? Math.max(min, Math.min(max, value)) : min;
+  return (
+    <div className="min-w-0 space-y-0.5">
+      <div className="flex items-center justify-between gap-2 text-[11px]">
+        <label htmlFor={inputId} className="truncate text-[#94A3B8]">
+          {label}
+        </label>
+        <span className="shrink-0 whitespace-nowrap font-mono-tech font-semibold tabular-nums text-[#E2E8F0]">
+          {valueText}
+        </span>
+      </div>
+      <input
+        id={inputId}
+        type="range"
+        min={min}
+        max={max}
+        step={step}
+        value={safeVal}
+        onChange={(e) => {
+          const parsed = parseFloat(e.target.value);
+          if (Number.isFinite(parsed)) {
+            onChange(Math.max(min, Math.min(max, parsed)));
+          }
+        }}
+        className={colorClass ? `axiom-slider ${colorClass}` : 'axiom-slider'}
+      />
     </div>
-    <input
-      type="range"
-      min={min}
-      max={max}
-      step={step}
-      value={value}
-      onChange={(e) => onChange(parseFloat(e.target.value))}
-      className={`axiom-slider w-full ${colorClass}`}
-    />
-  </div>
-);
+  );
+};
 
 export const Sparkline: React.FC<{
   values: number[];

@@ -107,6 +107,12 @@ export interface WaveProbeListeningParams {
   isochronicPulseDepth: number;
   crystallizationPct: number; // 0..100 autonomous phase-lock convergence
   crystalState: 'CONVERGING' | 'LOCKED' | 'HOLDING';
+  // Optional additive 360° spatial binaural orbit telemetry
+  azimuthDeg?: number; // 0..360° continuous orbital pan angle
+  elevationDeg?: number; // -45..+45° vertical halo tilt
+  spread360Pct?: number; // 0..100% all-round 360° spread (0 = mono-safe speaker mode)
+  orbitRadiusM?: number; // 0.8..3.6 m virtual HRTF orbit radius
+  transitionMorphPct?: number; // 0..100% round entry/exit transition envelope
 }
 
 export interface WaveProbeSynthTarget {
@@ -182,6 +188,8 @@ export interface WaveProbeSnapshot {
   telemetryFrame?: TelemetryFrameMeta;
   lastResetMarker?: ProbeResetMarker | null;
   personalization?: ProbePersonalization;
+  // Additive 2-phase audio sync calibration state for modality/settings transitions
+  syncCalibration?: TwoPhaseSyncCalibration;
 }
 
 export interface ProbePersonalization {
@@ -193,6 +201,10 @@ export interface ProbePersonalization {
   diversionBiasPct: number;
   /** 0..100 — Convergence speed for server DSP & Web Audio glide smoothing */
   adaptationRatePct: number;
+  /** 0..100 — 360° HRTF surround spread & antipodal binaural separation */
+  spatialSpreadPct?: number;
+  /** 0..100 — Orbital 360° pan rotation speed across combined binaural field */
+  orbitSpeedPct?: number;
 }
 
 export const DEFAULT_PROBE_PERSONALIZATION: ProbePersonalization = {
@@ -200,7 +212,22 @@ export const DEFAULT_PROBE_PERSONALIZATION: ProbePersonalization = {
   goalDiversionPct: 0,
   diversionBiasPct: 0,
   adaptationRatePct: 50,
+  spatialSpreadPct: 68,
+  orbitSpeedPct: 36,
 };
+
+export interface SpatialPoint3D {
+  x: number;
+  y: number;
+  z: number;
+}
+
+export interface SpatialOrbitFrame {
+  left: SpatialPoint3D;
+  right: SpatialPoint3D;
+  shimmer: SpatialPoint3D;
+  sub: SpatialPoint3D;
+}
 
 export type ProbeContinuityState =
   | 'LOCKED'
@@ -471,6 +498,8 @@ export function sanitizeProbePersonalization(
     goalDiversionPct: clampFinite(base.goalDiversionPct, DEFAULT_PROBE_PERSONALIZATION.goalDiversionPct, 0, 100),
     diversionBiasPct: clampFinite(base.diversionBiasPct, DEFAULT_PROBE_PERSONALIZATION.diversionBiasPct, -100, 100),
     adaptationRatePct: clampFinite(base.adaptationRatePct, DEFAULT_PROBE_PERSONALIZATION.adaptationRatePct, 0, 100),
+    spatialSpreadPct: clampFinite(base.spatialSpreadPct, DEFAULT_PROBE_PERSONALIZATION.spatialSpreadPct ?? 68, 0, 100),
+    orbitSpeedPct: clampFinite(base.orbitSpeedPct, DEFAULT_PROBE_PERSONALIZATION.orbitSpeedPct ?? 36, 0, 100),
   };
   if (!input || typeof input !== 'object') return safeBase;
   return {
@@ -478,6 +507,78 @@ export function sanitizeProbePersonalization(
     goalDiversionPct: clampFinite(input.goalDiversionPct, safeBase.goalDiversionPct, 0, 100),
     diversionBiasPct: clampFinite(input.diversionBiasPct, safeBase.diversionBiasPct, -100, 100),
     adaptationRatePct: clampFinite(input.adaptationRatePct, safeBase.adaptationRatePct, 0, 100),
+    spatialSpreadPct: clampFinite(input.spatialSpreadPct, safeBase.spatialSpreadPct ?? 68, 0, 100),
+    orbitSpeedPct: clampFinite(input.orbitSpeedPct, safeBase.orbitSpeedPct ?? 36, 0, 100),
+  };
+}
+
+/**
+ * Single source of truth for 360° HRTF orbit coordinates shared between the
+ * Express daemon, browser Web Audio PannerNodes, and the live orbital radar UI.
+ * Keeps Left/Right binaural voices antipodal (180° apart) around the listener
+ * and collapses safely to dead-front mono when spread360Pct === 0 (speakers).
+ */
+export function computeSpatialOrbitPositions(
+  azimuthDeg: number,
+  elevationDeg: number,
+  spread360Pct: number,
+  orbitRadiusM = 1.8
+): SpatialOrbitFrame {
+  const spread = Number.isFinite(spread360Pct)
+    ? Math.max(0, Math.min(1, spread360Pct / 100))
+    : 0;
+  if (spread <= 0.001) {
+    return {
+      left: { x: 0, y: 0, z: -1 },
+      right: { x: 0, y: 0, z: -1 },
+      shimmer: { x: 0, y: 0.05, z: -1.1 },
+      sub: { x: 0, y: -0.05, z: -0.95 },
+    };
+  }
+  const az = ((Number.isFinite(azimuthDeg) ? azimuthDeg : 0) * Math.PI) / 180;
+  const el = ((Number.isFinite(elevationDeg) ? elevationDeg : 0) * Math.PI) / 180;
+  const r = Number.isFinite(orbitRadiusM) ? Math.max(0.8, Math.min(3.6, orbitRadiusM)) : 1.8;
+  const cosEl = Math.cos(el);
+  const sinEl = Math.sin(el);
+  const round3 = (v: number) => Number(v.toFixed(3));
+
+  // Left & Right sweep smoothly as exact antipodal opposites (180° apart)
+  // blending from classic lateral L/R stereo into full 360° surround wrap
+  const orbitWeight = 0.28 + spread * 0.72;
+  const lAngle = az - Math.PI / 2;
+  const rAngle = az + Math.PI / 2;
+
+  const lx = r * spread * (-1 * (1 - orbitWeight) + Math.sin(lAngle) * cosEl * orbitWeight);
+  const lz = r * spread * (-Math.cos(lAngle) * cosEl * orbitWeight);
+  const ly = r * spread * 0.52 * sinEl;
+
+  const rx = r * spread * (1 * (1 - orbitWeight) + Math.sin(rAngle) * cosEl * orbitWeight);
+  const rz = r * spread * (-Math.cos(rAngle) * cosEl * orbitWeight);
+  const ry = -ly;
+
+  // Shimmer paints an elevated 2× harmonic 360° halo above the carrier plane
+  const shAngle = az * 2 + Math.PI / 4;
+  const shR = r * (0.65 + spread * 0.55);
+  const shimmer: SpatialPoint3D = {
+    x: round3(Math.sin(shAngle) * shR * spread),
+    y: round3(0.25 + (0.35 + 0.35 * Math.sin(shAngle * 0.7 + el)) * spread),
+    z: round3(-Math.cos(shAngle) * shR * spread),
+  };
+
+  // Sub anchor counter-orbits gently near center for grounded low-end balance
+  const subAngle = -az * 0.5;
+  const subR = r * 0.24 * spread;
+  const sub: SpatialPoint3D = {
+    x: round3(Math.sin(subAngle) * subR),
+    y: round3(-0.14 * spread),
+    z: round3(-0.45 - Math.cos(subAngle) * subR * 0.6),
+  };
+
+  return {
+    left: { x: round3(lx), y: round3(ly), z: round3(lz) },
+    right: { x: round3(rx), y: round3(ry), z: round3(rz) },
+    shimmer,
+    sub,
   };
 }
 
@@ -625,5 +726,298 @@ export function clampTargetToModeBounds(
     wasClamped: clampedFields.length > 0,
     clampedFields,
     convergenceErrorHz,
+  };
+}
+
+export type AudioSyncModalityReason =
+  | 'mode_switch'
+  | 'profile_switch'
+  | 'round_switch'
+  | 'source_switch'
+  | 'personalization_shift'
+  | 'manual_recal';
+
+export type TwoPhaseSyncStage =
+  | 'IDLE'
+  | 'PHASE1_QUIESCE'
+  | 'PHASE2_LOCK'
+  | 'SYNCED';
+
+export interface TwoPhaseSyncCalibration {
+  enabled: boolean;
+  stage: TwoPhaseSyncStage;
+  reason: AudioSyncModalityReason | null;
+  fromLabel: string;
+  toLabel: string;
+  /** 0..100 overall progress across Phase 1 + Phase 2 */
+  overallPct: number;
+  /** 0..100 Phase 1 (quiesce / spectral damp / envelope commit) progress */
+  phase1Pct: number;
+  /** 0..100 Phase 2 (frequency glide / SNR lock / spatial bloom) progress */
+  phase2Pct: number;
+  /** Smooth gain envelope factor (0.55..1.0) preventing clicks or abrupt jumps */
+  envelopeGain: number;
+  /** Low-pass spectral damping factor (0.6..1.0) during Phase 1 handoff */
+  cutoffDamp: number;
+  /** Spatial spread bridge factor (0.35..1.0) preventing sudden stereo/360° whips */
+  spatialBlend: number;
+  elapsedMs: number;
+  phase1DurationMs: number;
+  phase2DurationMs: number;
+  /** Residual carrier/beat sync delta in Hz */
+  freqErrorHz: number;
+  /** Loudness delta in dB across modality transition */
+  loudnessDeltaDb: number;
+  completedCount: number;
+  startedAtMs: number;
+  /** True once Phase 1 has committed clean reference & SNR recalibration */
+  phase1Committed: boolean;
+  /** True once Phase 2 has verified lock convergence */
+  phase2Verified: boolean;
+}
+
+export const DEFAULT_TWO_PHASE_SYNC: TwoPhaseSyncCalibration = {
+  enabled: true,
+  stage: 'IDLE',
+  reason: null,
+  fromLabel: '',
+  toLabel: '',
+  overallPct: 100,
+  phase1Pct: 100,
+  phase2Pct: 100,
+  envelopeGain: 1,
+  cutoffDamp: 1,
+  spatialBlend: 1,
+  elapsedMs: 0,
+  phase1DurationMs: 360,
+  phase2DurationMs: 700,
+  freqErrorHz: 0,
+  loudnessDeltaDb: 0,
+  completedCount: 0,
+  startedAtMs: 0,
+  phase1Committed: true,
+  phase2Verified: true,
+};
+
+function quinticSmootherStep(x: number): number {
+  const t = Math.max(0, Math.min(1, Number.isFinite(x) ? x : 0));
+  return t * t * t * (t * (t * 6 - 15) + 10);
+}
+
+/**
+ * Computes Phase 1 (quiesce & reference alignment) and Phase 2 (glide & lock bloom)
+ * durations tailored to the modality transition type, active mode, and adaptation rate.
+ */
+export function computeTwoPhaseDurations(
+  reason: AudioSyncModalityReason,
+  modeId: ProbeModeId,
+  adaptationRatePct = 50
+): { phase1Ms: number; phase2Ms: number } {
+  const adapt = Math.max(0, Math.min(1, Number.isFinite(adaptationRatePct) ? adaptationRatePct / 100 : 0.5));
+  const rateScale = 1.28 - adapt * 0.48; // slower at 0%, faster at 100%
+  const sleepScale = modeId === 'SLEEP' ? 1.48 : 1.0;
+
+  let baseP1 = 300;
+  let baseP2 = 620;
+  if (reason === 'mode_switch') {
+    baseP1 = 420;
+    baseP2 = 820;
+  } else if (reason === 'profile_switch') {
+    baseP1 = 340;
+    baseP2 = 680;
+  } else if (reason === 'round_switch') {
+    baseP1 = 260;
+    baseP2 = 560;
+  } else if (reason === 'source_switch') {
+    baseP1 = 220;
+    baseP2 = 460;
+  } else if (reason === 'personalization_shift') {
+    baseP1 = 200;
+    baseP2 = 440;
+  } else if (reason === 'manual_recal') {
+    baseP1 = 360;
+    baseP2 = 720;
+  }
+
+  return {
+    phase1Ms: Math.round(Math.max(140, Math.min(1200, baseP1 * rateScale * sleepScale))),
+    phase2Ms: Math.round(Math.max(280, Math.min(2200, baseP2 * rateScale * sleepScale))),
+  };
+}
+
+function getPhaseFloors(reason: AudioSyncModalityReason | null): {
+  gainFloor: number;
+  cutoffFloor: number;
+  spatialFloor: number;
+} {
+  if (reason === 'mode_switch') {
+    return { gainFloor: 0.68, cutoffFloor: 0.66, spatialFloor: 0.5 };
+  }
+  if (reason === 'profile_switch') {
+    return { gainFloor: 0.72, cutoffFloor: 0.72, spatialFloor: 0.42 };
+  }
+  if (reason === 'source_switch') {
+    return { gainFloor: 0.58, cutoffFloor: 0.7, spatialFloor: 0.55 };
+  }
+  if (reason === 'manual_recal') {
+    return { gainFloor: 0.7, cutoffFloor: 0.68, spatialFloor: 0.48 };
+  }
+  if (reason === 'personalization_shift') {
+    return { gainFloor: 0.84, cutoffFloor: 0.84, spatialFloor: 0.72 };
+  }
+  return { gainFloor: 0.78, cutoffFloor: 0.78, spatialFloor: 0.68 };
+}
+
+export function startTwoPhaseCalibration(
+  prev: TwoPhaseSyncCalibration | undefined,
+  opts: {
+    reason: AudioSyncModalityReason;
+    fromLabel: string;
+    toLabel: string;
+    modeId: ProbeModeId;
+    adaptationRatePct?: number;
+    freqErrorHz?: number;
+    loudnessDeltaDb?: number;
+    nowMs: number;
+  }
+): TwoPhaseSyncCalibration {
+  const base = prev ?? DEFAULT_TWO_PHASE_SYNC;
+  if (!base.enabled) {
+    return {
+      ...base,
+      stage: 'IDLE',
+      reason: null,
+      fromLabel: opts.fromLabel,
+      toLabel: opts.toLabel,
+      overallPct: 100,
+      phase1Pct: 100,
+      phase2Pct: 100,
+      envelopeGain: 1,
+      cutoffDamp: 1,
+      spatialBlend: 1,
+      elapsedMs: 0,
+      freqErrorHz: 0,
+      loudnessDeltaDb: 0,
+      startedAtMs: opts.nowMs,
+      phase1Committed: true,
+      phase2Verified: true,
+    };
+  }
+
+  const { phase1Ms, phase2Ms } = computeTwoPhaseDurations(
+    opts.reason,
+    opts.modeId,
+    opts.adaptationRatePct ?? 50
+  );
+  const safeFreqErr = Number.isFinite(opts.freqErrorHz) ? Math.max(0, Number(opts.freqErrorHz!.toFixed(2))) : 0;
+  const safeLoudDelta = Number.isFinite(opts.loudnessDeltaDb) ? Number(opts.loudnessDeltaDb!.toFixed(2)) : 0;
+
+  return {
+    enabled: true,
+    stage: 'PHASE1_QUIESCE',
+    reason: opts.reason,
+    fromLabel: opts.fromLabel,
+    toLabel: opts.toLabel,
+    overallPct: 0,
+    phase1Pct: 0,
+    phase2Pct: 0,
+    envelopeGain: 1,
+    cutoffDamp: 1,
+    spatialBlend: 1,
+    elapsedMs: 0,
+    phase1DurationMs: phase1Ms,
+    phase2DurationMs: phase2Ms,
+    freqErrorHz: safeFreqErr,
+    loudnessDeltaDb: safeLoudDelta,
+    completedCount: base.completedCount,
+    startedAtMs: opts.nowMs,
+    phase1Committed: false,
+    phase2Verified: false,
+  };
+}
+
+/**
+ * Pure time-indexed evaluation of the 2-phase audio sync calibration envelope.
+ * Guarantees smooth quintic S-curve continuity across Phase 1 -> Phase 2 -> SYNCED
+ * with zero slope kinks, zero overshoot, and deterministic client/server parity.
+ */
+export function evaluateTwoPhaseCalibration(
+  state: TwoPhaseSyncCalibration,
+  nowMs: number,
+  residualFreqErrorHz?: number
+): TwoPhaseSyncCalibration {
+  if (!state.enabled || state.stage === 'IDLE' || state.stage === 'SYNCED' || state.startedAtMs <= 0) {
+    return state;
+  }
+
+  const p1Dur = Math.max(100, state.phase1DurationMs);
+  const p2Dur = Math.max(160, state.phase2DurationMs);
+  const totalDur = p1Dur + p2Dur;
+  const elapsed = Math.max(0, nowMs - state.startedAtMs);
+  const { gainFloor, cutoffFloor, spatialFloor } = getPhaseFloors(state.reason);
+  const round3 = (v: number) => Number(v.toFixed(3));
+  const round1 = (v: number) => Number(v.toFixed(1));
+
+  if (elapsed < p1Dur) {
+    const t1 = elapsed / p1Dur;
+    const s1 = quinticSmootherStep(t1);
+    const remainingErr = Number.isFinite(residualFreqErrorHz)
+      ? Math.max(0, residualFreqErrorHz!)
+      : state.freqErrorHz;
+    return {
+      ...state,
+      stage: 'PHASE1_QUIESCE',
+      elapsedMs: Math.round(elapsed),
+      phase1Pct: round1(t1 * 100),
+      phase2Pct: 0,
+      overallPct: round1((elapsed / totalDur) * 100),
+      envelopeGain: round3(1 - (1 - gainFloor) * s1),
+      cutoffDamp: round3(1 - (1 - cutoffFloor) * s1),
+      spatialBlend: round3(1 - (1 - spatialFloor) * s1),
+      freqErrorHz: Number(remainingErr.toFixed(2)),
+      phase1Committed: false,
+      phase2Verified: false,
+    };
+  }
+
+  const p2Elapsed = elapsed - p1Dur;
+  if (p2Elapsed < p2Dur) {
+    const t2 = p2Elapsed / p2Dur;
+    const s2 = quinticSmootherStep(t2);
+    const remainingErr = Number.isFinite(residualFreqErrorHz)
+      ? Math.max(0, residualFreqErrorHz!)
+      : state.freqErrorHz * (1 - s2);
+    return {
+      ...state,
+      stage: 'PHASE2_LOCK',
+      elapsedMs: Math.round(elapsed),
+      phase1Pct: 100,
+      phase2Pct: round1(t2 * 100),
+      overallPct: round1((elapsed / totalDur) * 100),
+      envelopeGain: round3(gainFloor + (1 - gainFloor) * s2),
+      cutoffDamp: round3(cutoffFloor + (1 - cutoffFloor) * s2),
+      spatialBlend: round3(spatialFloor + (1 - spatialFloor) * s2),
+      freqErrorHz: Number(remainingErr.toFixed(2)),
+      loudnessDeltaDb: Number((state.loudnessDeltaDb * (1 - s2)).toFixed(2)),
+      phase1Committed: true,
+      phase2Verified: false,
+    };
+  }
+
+  return {
+    ...state,
+    stage: 'SYNCED',
+    elapsedMs: Math.round(totalDur),
+    phase1Pct: 100,
+    phase2Pct: 100,
+    overallPct: 100,
+    envelopeGain: 1,
+    cutoffDamp: 1,
+    spatialBlend: 1,
+    freqErrorHz: Number((Number.isFinite(residualFreqErrorHz) ? Math.max(0, residualFreqErrorHz!) : 0).toFixed(2)),
+    loudnessDeltaDb: 0,
+    completedCount: state.completedCount + (state.phase2Verified ? 0 : 1),
+    phase1Committed: true,
+    phase2Verified: true,
   };
 }

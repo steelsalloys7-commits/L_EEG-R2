@@ -1,4 +1,5 @@
 import React, { useEffect, useImperativeHandle, useRef } from 'react';
+import { AudioVisualDrive } from '../services/audioVisualSync';
 
 export interface SubThresholdLatticeHandle {
   pulse: (strength?: number) => void;
@@ -13,6 +14,7 @@ interface SubThresholdLatticeCanvasProps {
   compact?: boolean;
   interactive?: boolean;
   ariaLabel?: string;
+  audioDriveRef?: React.MutableRefObject<AudioVisualDrive>;
 }
 
 interface LatticeNode {
@@ -52,6 +54,7 @@ export const SubThresholdLatticeCanvas = React.forwardRef<
       compact = false,
       interactive = true,
       ariaLabel = 'Interactive generative lattice mesh',
+      audioDriveRef,
     },
     ref
   ) => {
@@ -59,12 +62,15 @@ export const SubThresholdLatticeCanvas = React.forwardRef<
     const showMoireRef = useRef(showMoire);
     const pausedRef = useRef(paused);
     const tensionRef = useRef(tension);
+    const audioRef = useRef(audioDriveRef);
+    const lastAudioShockMsRef = useRef(0);
     const sizeRef = useRef({ width: 0, height: 0 });
     const shocksRef = useRef<Shockwave[]>([]);
 
     showMoireRef.current = showMoire;
     pausedRef.current = paused;
     tensionRef.current = tension;
+    audioRef.current = audioDriveRef;
 
     const spawnShock = (x: number, y: number, strength = 7.5) => {
       const { width, height } = sizeRef.current;
@@ -167,31 +173,31 @@ export const SubThresholdLatticeCanvas = React.forwardRef<
         ctx.fillRect(0, 0, width, height);
       };
 
-      const drawMoireLayer = () => {
+      const drawMoireLayer = (bassBoost: number, midBoost: number, orbitAngle: number) => {
         const cx = width * 0.5;
         const cy = height * 0.5;
-        const maxR = Math.hypot(width, height) * 0.58;
+        const maxR = Math.hypot(width, height) * (0.58 + bassBoost * 0.08);
         const rings = compact ? 10 : 20;
-        const angleBase = time * 0.08;
+        const angleBase = time * 0.08 + orbitAngle * 0.25;
 
         ctx.save();
         ctx.translate(cx, cy);
-        ctx.lineWidth = 0.65;
+        ctx.lineWidth = 0.65 + bassBoost * 0.6;
 
         for (let i = 1; i <= rings; i++) {
           const r = (i / rings) * maxR;
-          const drift = Math.sin(time * 0.45 + i * 0.35) * (compact ? 4 : 8);
+          const drift = Math.sin(time * 0.45 + i * 0.35) * ((compact ? 4 : 8) + bassBoost * 8);
           ctx.beginPath();
           const steps = compact ? 42 : 64;
           for (let s = 0; s <= steps; s++) {
             const a = (s / steps) * Math.PI * 2 + angleBase * (i % 2 === 0 ? 1 : -1);
-            const harmonic = Math.sin(a * 6 + time * 0.6 + i * 0.25) * (compact ? 3.5 : 7);
+            const harmonic = Math.sin(a * 6 + time * 0.6 + i * 0.25) * ((compact ? 3.5 : 7) + midBoost * 6);
             const px = Math.cos(a) * (r + drift + harmonic);
             const py = Math.sin(a) * (r + drift - harmonic);
             if (s === 0) ctx.moveTo(px, py);
             else ctx.lineTo(px, py);
           }
-          const alpha = 0.045 + (i / rings) * 0.035;
+          const alpha = 0.045 + (i / rings) * (0.035 + bassBoost * 0.055);
           ctx.strokeStyle =
             i % 3 === 0 ? `rgba(139, 92, 246, ${alpha})` : `rgba(56, 189, 248, ${alpha})`;
           ctx.stroke();
@@ -200,11 +206,30 @@ export const SubThresholdLatticeCanvas = React.forwardRef<
       };
 
       const drawFrame = () => {
+        const drive = audioRef.current?.current;
+        const avOn = Boolean(drive && drive.active);
+        const bass = avOn && drive ? drive.bass : 0;
+        const mid = avOn && drive ? drive.mid : 0;
+        const high = avOn && drive ? drive.high : 0;
+        const onset = avOn && drive ? drive.onset : 0;
+        const orbitAng = avOn && drive ? drive.orbitAzimuthRad : 0;
+
+        // Auto-spawn subtle antipodal shockwaves on audio transient onsets
+        if (avOn && drive && onset > 0.38) {
+          const nowMs = performance.now();
+          if (nowMs - lastAudioShockMsRef.current > 280) {
+            lastAudioShockMsRef.current = nowMs;
+            const ringR = Math.min(width, height) * 0.26 * (0.4 + drive.orbitSpreadNorm * 0.6);
+            spawnShock(width * 0.5 + drive.leftX * ringR, height * 0.5 + drive.leftZ * ringR, (compact ? 3.8 : 6.2) * onset + 2.2);
+            spawnShock(width * 0.5 + drive.rightX * ringR, height * 0.5 + drive.rightZ * ringR, (compact ? 3.8 : 6.2) * onset + 2.2);
+          }
+        }
+
         ctx.fillStyle = 'rgba(5, 7, 17, 0.24)';
         ctx.fillRect(0, 0, width, height);
 
         if (showMoireRef.current) {
-          drawMoireLayer();
+          drawMoireLayer(bass, mid, orbitAng);
         }
 
         const shocks = shocksRef.current;
@@ -222,7 +247,7 @@ export const SubThresholdLatticeCanvas = React.forwardRef<
 
         for (let i = 0; i < nodes.length; i++) {
           const n = nodes[i];
-          const waveScale = compact ? 0.55 : 1.0;
+          const waveScale = (compact ? 0.55 : 1.0) * (1 + bass * 0.85 + mid * 0.35);
           const waveX =
             (Math.sin(time * 0.9 + n.phase) * 4.5 + Math.cos(time * 0.35 + n.by * 0.012) * 3.0) *
             waveScale;
@@ -286,9 +311,9 @@ export const SubThresholdLatticeCanvas = React.forwardRef<
 
               const stretch = Math.hypot(a.vx - b.vx, a.vy - b.vy);
               const hubBoost = a.isHub || b.isHub ? 0.14 : 0;
-              const alpha = Math.min(0.82, 0.11 + stretch * 0.085 + hubBoost);
+              const alpha = Math.min(0.88, 0.11 + stretch * 0.085 + hubBoost + mid * 0.16 + bass * 0.08);
 
-              let hue = 192 + stretch * 18;
+              let hue = 192 + stretch * 18 + high * 42;
               if (hue > 305) hue = 305 + (hue - 305) * 0.35;
               if (hue > 360) hue -= 360;
 
@@ -302,8 +327,8 @@ export const SubThresholdLatticeCanvas = React.forwardRef<
             if (a.isHub) {
               const speed = Math.hypot(a.vx, a.vy);
               const pulse = 0.35 + 0.25 * Math.sin(time * 2.2 + a.phase);
-              const radius = Math.min(4.2, (compact ? 1.0 : 1.35) + speed * 0.28 + pulse * 0.6);
-              ctx.fillStyle = `rgba(125, 211, 252, ${Math.min(0.95, 0.28 + speed * 0.12 + pulse * 0.2)})`;
+              const radius = Math.min(5.0, (compact ? 1.0 : 1.35) + speed * 0.28 + pulse * 0.6 + high * 1.4);
+              ctx.fillStyle = `rgba(125, 211, 252, ${Math.min(0.98, 0.28 + speed * 0.12 + pulse * 0.2 + high * 0.28)})`;
               ctx.beginPath();
               ctx.arc(a.x, a.y, radius, 0, Math.PI * 2);
               ctx.fill();

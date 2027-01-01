@@ -17,9 +17,21 @@ import {
 } from '../shared/probeLeaseDsp.ts';
 import {
   clampTargetToModeBounds,
+  computeSpatialOrbitPositions,
+  computeTwoPhaseDurations,
   DEFAULT_PROBE_PERSONALIZATION,
+  DEFAULT_TWO_PHASE_SYNC,
+  evaluateTwoPhaseCalibration,
   sanitizeProbePersonalization,
+  startTwoPhaseCalibration,
 } from '../shared/waveProbeContract.ts';
+import {
+  createAudioVisualInternalState,
+  createEmptyAudioVisualDrive,
+  DEFAULT_AV_SYNC_PREFS,
+  sanitizeAvSyncPrefs,
+  stepAudioVisualDrive,
+} from '../src/services/audioVisualSync.ts';
 
 function fillTone(buf, sampleRate, freqHz, amp = 0.4) {
   for (let i = 0; i < buf.length; i += 1) {
@@ -356,6 +368,8 @@ const RAMP = 32;
     goalDiversionPct: 62,
     diversionBiasPct: -40,
     adaptationRatePct: 30,
+    spatialSpreadPct: DEFAULT_PROBE_PERSONALIZATION.spatialSpreadPct,
+    orbitSpeedPct: DEFAULT_PROBE_PERSONALIZATION.orbitSpeedPct,
   });
   console.log('[PASS] 11. sanitizeProbePersonalization() clamps bounds & merges partials');
 }
@@ -394,6 +408,204 @@ const RAMP = 32;
   assert.equal(bounded.waveform, 'sine');
   assert.equal(bounded.wasClamped, true);
   console.log('[PASS] 12. Extreme personalization stays strictly inside SLEEP bounds');
+}
+
+// 13. computeSpatialOrbitPositions() keeps L/R antipodal around 360° and collapses mono-safe at 0% spread
+{
+  const mono = computeSpatialOrbitPositions(145, 22, 0, 2.2);
+  assert.equal(mono.left.x, 0);
+  assert.equal(mono.right.x, 0);
+  assert.equal(mono.left.z, -1);
+  assert.equal(mono.right.z, -1);
+
+  for (const az of [0, 45, 90, 180, 270, 330]) {
+    const orbit = computeSpatialOrbitPositions(az, 18, 100, 2.0);
+    // Exact antipodal symmetry keeps combined binaural pair balanced around listener head
+    assert.ok(Math.abs(orbit.left.x + orbit.right.x) < 0.01, `X not antipodal at ${az}°`);
+    assert.ok(Math.abs(orbit.left.y + orbit.right.y) < 0.01, `Y not antipodal at ${az}°`);
+    assert.ok(Math.abs(orbit.left.z + orbit.right.z) < 0.01, `Z not antipodal at ${az}°`);
+    assert.ok(orbit.shimmer.y > 0.1, `Shimmer should stay elevated above carrier plane at ${az}°`);
+  }
+  console.log('[PASS] 13. 360° HRTF orbit antipodal symmetry & mono-safe collapse');
+}
+
+// 14. spatialSpreadPct & orbitSpeedPct sanitization clamps cleanly inside [0, 100]
+{
+  const sp = sanitizeProbePersonalization({ spatialSpreadPct: 145, orbitSpeedPct: -12 });
+  assert.equal(sp.spatialSpreadPct, 100);
+  assert.equal(sp.orbitSpeedPct, 0);
+  const def = sanitizeProbePersonalization({});
+  assert.equal(def.spatialSpreadPct, DEFAULT_PROBE_PERSONALIZATION.spatialSpreadPct);
+  assert.equal(def.orbitSpeedPct, DEFAULT_PROBE_PERSONALIZATION.orbitSpeedPct);
+  console.log('[PASS] 14. spatialSpreadPct & orbitSpeedPct sanitization bounds');
+}
+
+// 15. sanitizeAvSyncPrefs() clamps intensity & preserves valid booleans
+{
+  const s = sanitizeAvSyncPrefs({ intensityPct: 185, orbitCameraLock: false, laneOverlayEnabled: 'yes' });
+  assert.equal(s.intensityPct, 100);
+  assert.equal(s.orbitCameraLock, false);
+  assert.equal(s.laneOverlayEnabled, DEFAULT_AV_SYNC_PREFS.laneOverlayEnabled);
+  console.log('[PASS] 15. sanitizeAvSyncPrefs() clamps bounds & ignores invalid types');
+}
+
+// 16. stepAudioVisualDrive() tracks antipodal L/R poles, detects onsets, and damps safely in SLEEP mode
+{
+  const drive = createEmptyAudioVisualDrive();
+  const internal = createAudioVisualInternalState();
+  const makeProbe = (probeMode, az = 90) => ({
+    running: true,
+    probeMode,
+    weights: { delta: 0.35, theta: 0.25, alpha: 0.2, beta: 0.12, gamma: 0.08 },
+    target: {
+      beatHz: 6.0,
+      listening: {
+        azimuthDeg: az,
+        elevationDeg: 10,
+        spread360Pct: 100,
+        orbitRadiusM: 2.0,
+        transitionMorphPct: 80,
+      },
+    },
+  });
+  const loudFrame = {
+    source: 'SYNTH',
+    active: true,
+    rmsDb: -10,
+    clipping: false,
+    bands: [
+      { value: 0.92 }, { value: 0.88 }, { value: 0.6 },
+      { value: 0.55 }, { value: 0.48 }, { value: 0.44 }, { value: 0.38 },
+    ],
+  };
+
+  for (let i = 0; i < 20; i += 1) {
+    stepAudioVisualDrive(drive, internal, loudFrame, makeProbe('DELIBERATE', 90), 0.016, 1000 + i * 16, DEFAULT_AV_SYNC_PREFS);
+  }
+  assert.equal(drive.active, true);
+  assert.ok(drive.bass > 0.4, `Expected strong bass drive, got ${drive.bass}`);
+  assert.ok(drive.onset > 0.05, `Expected transient onset detection, got ${drive.onset}`);
+  assert.ok(Math.abs(drive.leftX + drive.rightX) < 0.02, 'Projected L/R X must stay antipodal');
+  assert.ok(Math.abs(drive.leftZ + drive.rightZ) < 0.02, 'Projected L/R Z must stay antipodal');
+
+  const deliberateGain = drive.gain;
+  for (let i = 0; i < 60; i += 1) {
+    stepAudioVisualDrive(drive, internal, loudFrame, makeProbe('SLEEP', 90), 0.016, 2000 + i * 16, DEFAULT_AV_SYNC_PREFS);
+  }
+  assert.ok(drive.gain < deliberateGain, 'SLEEP mode must softly damp visual lane gain');
+  console.log('[PASS] 16. stepAudioVisualDrive() onset trigger, antipodal projection & SLEEP damping');
+}
+
+// 17. 2-phase audio sync calibration transitions cleanly PHASE1_QUIESCE -> PHASE2_LOCK -> SYNCED
+{
+  const delibDur = computeTwoPhaseDurations('mode_switch', 'DELIBERATE', 50);
+  const sleepDur = computeTwoPhaseDurations('mode_switch', 'SLEEP', 50);
+  assert.ok(sleepDur.phase1Ms > delibDur.phase1Ms, 'SLEEP Phase 1 must be gentler/longer than DELIBERATE');
+  assert.ok(sleepDur.phase2Ms > delibDur.phase2Ms, 'SLEEP Phase 2 must be gentler/longer than DELIBERATE');
+
+  const t0 = 10000;
+  const started = startTwoPhaseCalibration(DEFAULT_TWO_PHASE_SYNC, {
+    reason: 'mode_switch',
+    fromLabel: 'Deliberate',
+    toLabel: 'Sleep',
+    modeId: 'SLEEP',
+    adaptationRatePct: 50,
+    freqErrorHz: 112.5,
+    loudnessDeltaDb: 5.5,
+    nowMs: t0,
+  });
+  assert.equal(started.stage, 'PHASE1_QUIESCE');
+  assert.equal(started.phase1Committed, false);
+  assert.equal(started.phase2Verified, false);
+
+  const p1Mid = evaluateTwoPhaseCalibration(started, t0 + started.phase1DurationMs * 0.5, 80);
+  const p1End = evaluateTwoPhaseCalibration(started, t0 + started.phase1DurationMs * 0.98, 70);
+  assert.equal(p1Mid.stage, 'PHASE1_QUIESCE');
+  assert.equal(p1Mid.phase1Committed, false);
+  assert.ok(p1Mid.envelopeGain < 1 && p1Mid.envelopeGain >= 0.68, `Expected P1 dip in [0.68, 1), got ${p1Mid.envelopeGain}`);
+  assert.ok(p1End.envelopeGain < p1Mid.envelopeGain, `Expected P1 to descend toward valley: ${p1Mid.envelopeGain} -> ${p1End.envelopeGain}`);
+  assert.ok(p1Mid.cutoffDamp < 1 && p1Mid.cutoffDamp >= 0.66, `Expected P1 cutoff damp in [0.66, 1), got ${p1Mid.cutoffDamp}`);
+  assert.ok(p1Mid.spatialBlend < 1 && p1Mid.spatialBlend >= 0.5, `Expected P1 spatial blend in [0.5, 1), got ${p1Mid.spatialBlend}`);
+
+  const p2Mid = evaluateTwoPhaseCalibration(started, t0 + started.phase1DurationMs + started.phase2DurationMs * 0.5, 22);
+  assert.equal(p2Mid.stage, 'PHASE2_LOCK');
+  assert.equal(p2Mid.phase1Committed, true);
+  assert.equal(p2Mid.phase2Verified, false);
+  assert.ok(p2Mid.envelopeGain > p1End.envelopeGain && p2Mid.envelopeGain <= 1, 'P2 must bloom smoothly upward from P1 valley');
+
+  const synced = evaluateTwoPhaseCalibration(started, t0 + started.phase1DurationMs + started.phase2DurationMs + 25, 0.2);
+  assert.equal(synced.stage, 'SYNCED');
+  assert.equal(synced.phase1Committed, true);
+  assert.equal(synced.phase2Verified, true);
+  assert.equal(synced.envelopeGain, 1);
+  assert.equal(synced.cutoffDamp, 1);
+  assert.equal(synced.spatialBlend, 1);
+  assert.equal(synced.overallPct, 100);
+  assert.equal(synced.completedCount, 1);
+
+  // Re-evaluating a completed SYNCED state must not double-increment completedCount
+  const syncedAgain = evaluateTwoPhaseCalibration(synced, t0 + 99999, 0);
+  assert.equal(syncedAgain.completedCount, 1);
+
+  // Bypass when enabled: false
+  const bypassed = startTwoPhaseCalibration(
+    { ...DEFAULT_TWO_PHASE_SYNC, enabled: false },
+    { reason: 'profile_switch', fromLabel: 'Headphones', toLabel: 'Speakers', modeId: 'DELIBERATE', nowMs: t0 }
+  );
+  assert.equal(bypassed.stage, 'IDLE');
+  assert.equal(bypassed.envelopeGain, 1);
+  console.log('[PASS] 17. 2-phase audio sync calibration quintic P1->P2->SYNCED, SLEEP scaling & bypass');
+}
+
+// 18. stepAudioVisualDrive() suppresses onset flashes during PHASE1_QUIESCE and blooms cleanly in P2
+{
+  const drive = createEmptyAudioVisualDrive();
+  const internal = createAudioVisualInternalState();
+  const loudFrame = {
+    source: 'SYNTH',
+    active: true,
+    rmsDb: -8,
+    clipping: false,
+    bands: [
+      { value: 0.95 }, { value: 0.92 }, { value: 0.7 },
+      { value: 0.65 }, { value: 0.6 }, { value: 0.55 }, { value: 0.5 },
+    ],
+  };
+  const p1Probe = {
+    running: true,
+    probeMode: 'DELIBERATE',
+    weights: { delta: 0.2, theta: 0.2, alpha: 0.3, beta: 0.2, gamma: 0.1 },
+    target: {
+      beatHz: 10.5,
+      listening: { azimuthDeg: 45, elevationDeg: 8, spread360Pct: 80, orbitRadiusM: 1.8, transitionMorphPct: 72 },
+    },
+    syncCalibration: {
+      ...DEFAULT_TWO_PHASE_SYNC,
+      stage: 'PHASE1_QUIESCE',
+      overallPct: 24,
+      envelopeGain: 0.72,
+      cutoffDamp: 0.68,
+    },
+  };
+  for (let i = 0; i < 15; i += 1) {
+    stepAudioVisualDrive(drive, internal, loudFrame, p1Probe, 0.016, 3000 + i * 16, DEFAULT_AV_SYNC_PREFS);
+  }
+  assert.equal(drive.syncCalPhase, 1);
+  assert.equal(drive.onset, 0, 'PHASE1_QUIESCE must suppress transient onset flashes');
+
+  const p2Probe = {
+    ...p1Probe,
+    syncCalibration: {
+      ...DEFAULT_TWO_PHASE_SYNC,
+      stage: 'PHASE2_LOCK',
+      overallPct: 76,
+      envelopeGain: 0.92,
+      cutoffDamp: 0.9,
+    },
+  };
+  stepAudioVisualDrive(drive, internal, loudFrame, p2Probe, 0.016, 3600, DEFAULT_AV_SYNC_PREFS);
+  assert.equal(drive.syncCalPhase, 2);
+  console.log('[PASS] 18. stepAudioVisualDrive() P1 onset suppression & P2 phase tracking');
 }
 
 console.log('ALL_PASS3_ADVERSARIAL_CHECKS_OK');

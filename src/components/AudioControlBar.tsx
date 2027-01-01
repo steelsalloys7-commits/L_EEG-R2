@@ -7,6 +7,7 @@ import {
   Mic,
   Moon,
   SkipForward,
+  Sparkles,
   Square,
   Volume2,
   VolumeX,
@@ -34,6 +35,7 @@ export const AudioControlBar: React.FC<AudioControlBarProps> = ({
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const meterFillRef = useRef<HTMLDivElement | null>(null);
   const meterDbRef = useRef<HTMLSpanElement | null>(null);
+  const avPulseDotRef = useRef<HTMLSpanElement | null>(null);
 
   useEffect(() => {
     return audio.subscribeFrame((data) => {
@@ -64,6 +66,21 @@ export const AudioControlBar: React.FC<AudioControlBarProps> = ({
       }
     });
   }, [audio.subscribeFrame]);
+
+  useEffect(() => {
+    return audio.subscribeVisualDrive((drive) => {
+      const dot = avPulseDotRef.current;
+      if (!dot) return;
+      if (!drive.active) {
+        dot.style.transform = 'scale(0.85)';
+        dot.style.opacity = '0.35';
+        return;
+      }
+      const boost = Math.min(1, drive.bass * 0.65 + drive.onset * 0.8 + drive.beatPulse * 0.25);
+      dot.style.transform = `scale(${(0.9 + boost * 0.65).toFixed(2)})`;
+      dot.style.opacity = `${(0.55 + boost * 0.45).toFixed(2)}`;
+    });
+  }, [audio.subscribeVisualDrive]);
 
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -192,8 +209,31 @@ export const AudioControlBar: React.FC<AudioControlBarProps> = ({
 
         <button
           type="button"
-          onClick={onOpenAudioTab}
+          onClick={audio.toggleAvSync}
+          title={
+            audio.avSyncPrefs.enabled
+              ? 'Visual lane sync active — click to pause audio-to-visual reaction'
+              : 'Enable audio-to-visual lane reaction'
+          }
           className={`ml-auto flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border px-2 py-1 text-[10px] font-semibold transition cursor-pointer ${
+            audio.avSyncPrefs.enabled
+              ? 'border-[#00FF9D]/55 bg-[#00FF9D]/14 text-[#00FF9D]'
+              : 'border-slate-400/20 bg-transparent text-slate-400 hover:border-cyan-300/40 hover:text-cyan-200'
+          }`}
+        >
+          <span
+            ref={avPulseDotRef}
+            className="h-1.5 w-1.5 rounded-full bg-current will-change-transform"
+            aria-hidden="true"
+          />
+          <Sparkles className="h-2.5 w-2.5" />
+          AV Sync
+        </button>
+
+        <button
+          type="button"
+          onClick={onOpenAudioTab}
+          className={`flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border px-2 py-1 text-[10px] font-semibold transition cursor-pointer ${
             isAudioTabActive
               ? 'border-cyan-300/45 bg-cyan-400/12 text-cyan-200'
               : 'border-slate-400/20 bg-transparent text-slate-300 hover:border-cyan-300/40 hover:text-cyan-200'
@@ -242,7 +282,7 @@ export const AudioControlBar: React.FC<AudioControlBarProps> = ({
                 audio.setMonitorEnabled(true);
               }
             }}
-            className={`axiom-slider w-full ${!effectiveMuted ? 'green' : ''}`}
+            className={!effectiveMuted ? 'axiom-slider green' : 'axiom-slider'}
           />
         </div>
 
@@ -295,6 +335,22 @@ export const AudioControlBar: React.FC<AudioControlBarProps> = ({
               <span className="text-cyan-200 tabular-nums">
                 {(probe.target.carrierHz + audio.trimOffsetHz).toFixed(1)} Hz
               </span>
+              {audio.syncCalibration.enabled &&
+                (audio.syncCalibration.stage === 'PHASE1_QUIESCE' || audio.syncCalibration.stage === 'PHASE2_LOCK') && (
+                  <>
+                    {' · '}
+                    <span
+                      className={
+                        audio.syncCalibration.stage === 'PHASE1_QUIESCE'
+                          ? 'text-[#FFAA00] tabular-nums'
+                          : 'text-cyan-300 tabular-nums'
+                      }
+                    >
+                      {audio.syncCalibration.stage === 'PHASE1_QUIESCE' ? 'P1 CAL' : 'P2 LOCK'}{' '}
+                      {Math.round(audio.syncCalibration.overallPct)}%
+                    </span>
+                  </>
+                )}
             </>
           ) : (
             <span className="text-[#FFAA00]">

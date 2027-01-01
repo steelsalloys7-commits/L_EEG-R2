@@ -17,6 +17,7 @@ import { ODM_ALLOWLIST_COMMANDS, ODM_DOMAINS, SONIC_SWAP_MODES } from '../servic
 import { SCREEN_FILTER_MODES, SHADER_PRESETS, ShaderPresetKey } from '../types/axiom';
 import { HudCard, SectionHeader, SliderRow, Sparkline } from './HudPrimitives';
 import { SubThresholdLatticeCanvas } from './SubThresholdLatticeCanvas';
+import { AudioVisualDrive } from '../services/audioVisualSync';
 
 interface TunnelTabProps {
   state: AxiomState;
@@ -34,6 +35,7 @@ interface TunnelTabProps {
   onToggleAtlasFlag: (flag: 'rgbKnowable' | 'frqKnowable' | 'atlasLostPath' | 'orIfLieDetected' | 'odmGateOn') => void;
   onSelectCenterLine: (code: string) => void;
   onOpenAudioTab: () => void;
+  audioDriveRef?: React.MutableRefObject<AudioVisualDrive>;
 }
 
 export const TunnelTab: React.FC<TunnelTabProps> = ({
@@ -52,6 +54,7 @@ export const TunnelTab: React.FC<TunnelTabProps> = ({
   onToggleAtlasFlag,
   onSelectCenterLine,
   onOpenAudioTab,
+  audioDriveRef,
 }) => {
   const integrityPct = Math.round((1 - state.perturbation) * 100);
   const atlas = state.atlasOdmState;
@@ -119,7 +122,12 @@ export const TunnelTab: React.FC<TunnelTabProps> = ({
 
         {state.benchmarkActive && (
           <div className="lattice-fade-in relative mt-2.5 h-16 overflow-hidden rounded-xl border border-cyan-300/25 bg-[#050711]">
-            <SubThresholdLatticeCanvas compact interactive={false} ariaLabel="Benchmark sweep lattice" />
+            <SubThresholdLatticeCanvas
+              compact
+              interactive={false}
+              ariaLabel="Benchmark sweep lattice"
+              audioDriveRef={audioDriveRef}
+            />
             <div className="pointer-events-none absolute inset-0 flex flex-col justify-between bg-gradient-to-t from-[#050711]/85 via-[#050711]/35 to-transparent p-2.5">
               <div className="flex items-center justify-between font-mono-tech text-[10px]">
                 <span className="flex items-center gap-1.5 text-cyan-200">
@@ -182,7 +190,7 @@ export const TunnelTab: React.FC<TunnelTabProps> = ({
             valueText={state.hexScale.toFixed(2)}
             value={state.hexScale}
             min={0.8}
-            max={3.2}
+            max={3.0}
             step={0.05}
             onChange={(v) => onUpdateField('hexScale', v)}
           />
@@ -324,7 +332,7 @@ export const TunnelTab: React.FC<TunnelTabProps> = ({
               value={state.screenFilterAntIntensity}
               min={0.1}
               max={1.0}
-              step={0.05}
+              step={0.02}
               onChange={(v) => onUpdateField('screenFilterAntIntensity', v)}
               colorClass="green"
             />
@@ -334,7 +342,7 @@ export const TunnelTab: React.FC<TunnelTabProps> = ({
                 valueText={`${state.screenFilterAntSwarmDensity} agents`}
                 value={state.screenFilterAntSwarmDensity}
                 min={6}
-                max={64}
+                max={80}
                 step={2}
                 onChange={(v) => onUpdateField('screenFilterAntSwarmDensity', v)}
                 colorClass="green"

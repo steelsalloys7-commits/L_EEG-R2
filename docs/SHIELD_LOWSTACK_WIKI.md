@@ -61,6 +61,8 @@
 
 ## 4. Non-Rooted Android & Build/Test Notes
 
+> **Reconciliation Notice**: The `com.example.*` paths, `fixsnake-v2.sh`, and `Gradle 9.3.1+` note below reflect the historical `22084c4` snapshot. The active `:app` module uses `applicationId = "com.steelsalloys.leeg"` (`minSdk = 29`, `targetSdk = 36`) and the Gradle `8.11.1` wrapper (`gradle/wrapper/gradle-wrapper.properties`).
+
 - `app/src/main/`, `scripts/`, and `fixsnake-v2.sh` contain no `su`, Magisk, or root-escalation calls; Termux installation uses standard `content://com.termux.files/...` URI handoff via `termux-am`.
 - Kotlin/Gradle unit tests (`TripartiteAuthorityGateTest`, `ShieldLowstackPolicyTest`, `UnicirclePressureHintLookupTest`, `PressureBandChecksTest`) require an installed Android SDK (`ANDROID_SDK_ROOT` with API 36) and Gradle 9.3.1+ to compile and execute.
 

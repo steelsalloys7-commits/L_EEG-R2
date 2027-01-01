@@ -2,11 +2,15 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   clampTrimOffsetHz,
   DEFAULT_PROBE_PERSONALIZATION,
+  DEFAULT_TWO_PHASE_SYNC,
+  evaluateTwoPhaseCalibration,
   sanitizeProbePersonalization,
+  startTwoPhaseCalibration,
   type ListeningProfileId,
   type ProbeContinuityState,
   type ProbeModeId,
   type ProbePersonalization,
+  type TwoPhaseSyncCalibration,
   type WaveProbeSnapshot,
   type WaveRoundId,
 } from '../../shared/waveProbeContract';
@@ -30,13 +34,24 @@ import {
   isMicCaptureSupported,
   isWebAudioSupported,
 } from '../services/audioTelemetryService';
+import {
+  createAudioVisualInternalState,
+  createEmptyAudioVisualDrive,
+  DEFAULT_AV_SYNC_PREFS,
+  sanitizeAvSyncPrefs,
+  stepAudioVisualDrive,
+  type AudioVisualDrive,
+  type AudioVisualSyncPrefs,
+} from '../services/audioVisualSync';
 
 export const MAX_AUDIO_HISTORY_SAMPLES = 180;
 const PERSONALIZATION_STORAGE_KEY = 'sy4-probe-personalization-v1';
+const AV_SYNC_STORAGE_KEY = 'sy4-av-sync-v1';
 
 export type ProbeConnectionStatus = 'CONNECTING' | 'LIVE' | 'OFFLINE';
 
 type FrameListener = (frame: AudioTelemetryFrame) => void;
+type VisualDriveListener = (drive: AudioVisualDrive) => void;
 
 export interface AudioTelemetryController {
   source: AudioSourceMode;
@@ -84,6 +99,16 @@ export interface AudioTelemetryController {
   exportCsv: () => void;
   exportJson: () => void;
   subscribeFrame: (listener: FrameListener) => () => void;
+  // Additive Audio-Visual lane sync bridge (zero re-render 60 FPS drive)
+  avSyncPrefs: AudioVisualSyncPrefs;
+  setAvSyncPrefs: (patch: Partial<AudioVisualSyncPrefs>) => void;
+  toggleAvSync: () => void;
+  visualDriveRef: React.MutableRefObject<AudioVisualDrive>;
+  subscribeVisualDrive: (listener: VisualDriveListener) => () => void;
+  // Additive 2-phase audio sync calibration across modality/settings transitions
+  syncCalibration: TwoPhaseSyncCalibration;
+  recalibrateAudioSync: () => Promise<void>;
+  toggleTwoPhaseSync: () => Promise<void>;
 }
 
 /**
@@ -101,6 +126,10 @@ export function useAudioTelemetry(): AudioTelemetryController {
   const lastHistoryPushRef = useRef<number>(0);
   const historyRef = useRef<AudioTelemetrySnapshot[]>([]);
   const listenersRef = useRef<Set<FrameListener>>(new Set());
+  const visualListenersRef = useRef<Set<VisualDriveListener>>(new Set());
+  const visualDriveRef = useRef<AudioVisualDrive>(createEmptyAudioVisualDrive());
+  const visualInternalRef = useRef(createAudioVisualInternalState());
+  const lastDriveStepMsRef = useRef<number>(0);
 
   const [source, setSource] = useState<AudioSourceMode>('OFF');
   const [frame, setFrame] = useState<AudioTelemetryFrame>(EMPTY_TELEMETRY_FRAME);
@@ -116,11 +145,16 @@ export function useAudioTelemetry(): AudioTelemetryController {
   const [probeLifecycleState, setProbeLifecycleState] = useState<ProbeLifecycleState>('stopped');
   const [continuityState, setContinuityState] = useState<ProbeContinuityState>('HOLDING');
   const [quarantinedFrames, setQuarantinedFrames] = useState<number>(0);
+  const [syncCalibration, setSyncCalibration] = useState<TwoPhaseSyncCalibration>({
+    ...DEFAULT_TWO_PHASE_SYNC,
+  });
 
   const lastSeqRef = useRef<number>(0);
   const lastBootIdRef = useRef<string | null>(null);
   const lastFrameAtMsRef = useRef<number>(0);
   const activeLeaseRef = useRef<DeviceLease | null>(null);
+  const syncCalibrationRef = useRef<TwoPhaseSyncCalibration>({ ...DEFAULT_TWO_PHASE_SYNC });
+  syncCalibrationRef.current = syncCalibration;
 
   // Strictly bounded user trim + personalization + monitor state (synth starts silently muted)
   const [trimOffsetHz, setTrimOffsetHzState] = useState<number>(0);
@@ -136,6 +170,16 @@ export function useAudioTelemetry(): AudioTelemetryController {
   });
   const [monitorEnabled, setMonitorEnabled] = useState<boolean>(false);
   const [monitorGain, setMonitorGain] = useState<number>(0.12);
+  const [avSyncPrefs, setAvSyncPrefsState] = useState<AudioVisualSyncPrefs>(() => {
+    if (typeof window === 'undefined') return { ...DEFAULT_AV_SYNC_PREFS };
+    try {
+      const raw = window.localStorage.getItem(AV_SYNC_STORAGE_KEY);
+      if (!raw) return { ...DEFAULT_AV_SYNC_PREFS };
+      return sanitizeAvSyncPrefs(JSON.parse(raw) as Partial<AudioVisualSyncPrefs>);
+    } catch {
+      return { ...DEFAULT_AV_SYNC_PREFS };
+    }
+  });
 
   // File state
   const [fileName, setFileName] = useState<string | null>(null);
@@ -151,16 +195,37 @@ export function useAudioTelemetry(): AudioTelemetryController {
   const personalizationTimerRef = useRef<number | null>(null);
   const monitorEnabledRef = useRef<boolean>(false);
   const monitorGainRef = useRef<number>(0.12);
+  const avSyncPrefsRef = useRef<AudioVisualSyncPrefs>(avSyncPrefs);
 
   sourceRef.current = source;
   trimRef.current = trimOffsetHz;
   personalizationRef.current = personalization;
   monitorEnabledRef.current = monitorEnabled;
   monitorGainRef.current = monitorGain;
+  avSyncPrefsRef.current = avSyncPrefs;
 
   const setTrimOffsetHz = useCallback((hz: number) => {
     setTrimOffsetHzState(clampTrimOffsetHz(hz));
   }, []);
+
+  const setAvSyncPrefs = useCallback((patch: Partial<AudioVisualSyncPrefs>) => {
+    setAvSyncPrefsState((prev) => {
+      const next = sanitizeAvSyncPrefs(patch, prev);
+      avSyncPrefsRef.current = next;
+      if (typeof window !== 'undefined') {
+        try {
+          window.localStorage.setItem(AV_SYNC_STORAGE_KEY, JSON.stringify(next));
+        } catch {
+          // Ignore storage quota errors
+        }
+      }
+      return next;
+    });
+  }, []);
+
+  const toggleAvSync = useCallback(() => {
+    setAvSyncPrefs({ enabled: !avSyncPrefsRef.current.enabled });
+  }, [setAvSyncPrefs]);
 
   // Create Web Audio engine once & dispose cleanly on app unmount
   useEffect(() => {
@@ -252,6 +317,18 @@ export function useAudioTelemetry(): AudioTelemetryController {
       latestProbeSnapRef.current = snap;
       connected = true;
 
+      const resolvedCal = snap.syncCalibration
+        ? evaluateTwoPhaseCalibration(snap.syncCalibration, Date.now())
+        : syncCalibrationRef.current;
+      // Preserve active local source_switch calibration until it completes
+      const localActive =
+        syncCalibrationRef.current.reason === 'source_switch' &&
+        (syncCalibrationRef.current.stage === 'PHASE1_QUIESCE' || syncCalibrationRef.current.stage === 'PHASE2_LOCK');
+      const activeCal = localActive
+        ? evaluateTwoPhaseCalibration(syncCalibrationRef.current, Date.now())
+        : resolvedCal;
+      syncCalibrationRef.current = activeCal;
+
       // Push live DSP updates straight to Web Audio only while lease is active (fail-closed)
       const leaseAllowsAudio = !snap.lease || snap.lease.active;
       if (sourceRef.current === 'SYNTH' && engineRef.current && leaseAllowsAudio) {
@@ -261,12 +338,14 @@ export function useAudioTelemetry(): AudioTelemetryController {
           monitorEnabled: monitorEnabledRef.current,
           monitorGain: monitorGainRef.current,
           probeMode: snap.probeMode,
+          syncCalibration: activeCal,
         });
       }
 
       // Skip unnecessary React reconciliation while tab/screen is hidden to save battery overnight
       if (!document.hidden) {
         setProbeState(snap);
+        setSyncCalibration(activeCal);
         setProbeStatus('LIVE');
         setProbeError(null);
       }
@@ -390,6 +469,7 @@ export function useAudioTelemetry(): AudioTelemetryController {
         monitorEnabled,
         monitorGain,
         probeMode: probeState.probeMode,
+        syncCalibration: syncCalibrationRef.current,
       });
     }
   }, [source, probeState, trimOffsetHz, monitorEnabled, monitorGain, leaseState]);
@@ -411,16 +491,20 @@ export function useAudioTelemetry(): AudioTelemetryController {
     };
   }, []);
 
-  // Visibility-aware 60 FPS sampler: automatically pauses canvas/FFT work when tab is hidden
-  // while leaving the native Web Audio thread playing smoothly in the background.
-  useEffect(() => {
-    if (source === 'OFF') {
-      listenersRef.current.forEach((fn) => fn(EMPTY_TELEMETRY_FRAME));
-      return;
-    }
+  const subscribeVisualDrive = useCallback((listener: VisualDriveListener) => {
+    visualListenersRef.current.add(listener);
+    listener(visualDriveRef.current);
+    return () => {
+      visualListenersRef.current.delete(listener);
+    };
+  }, []);
 
+  // Visibility-aware 60 FPS sampler & Audio-Visual Drive stepper: pauses canvas/FFT work
+  // when tab is hidden while leaving the native Web Audio thread playing smoothly.
+  useEffect(() => {
     const startLoop = () => {
       if (rafRef.current !== null || document.hidden) return;
+      lastDriveStepMsRef.current = performance.now();
       rafRef.current = requestAnimationFrame(tick);
     };
 
@@ -436,28 +520,70 @@ export function useAudioTelemetry(): AudioTelemetryController {
         rafRef.current = null;
         return;
       }
+      const dtSec = lastDriveStepMsRef.current > 0 ? (now - lastDriveStepMsRef.current) / 1000 : 0.016;
+      lastDriveStepMsRef.current = now;
+
       const engine = engineRef.current;
-      if (!engine) return;
-      const next = engine.sample();
+      let activeFrame: AudioTelemetryFrame = EMPTY_TELEMETRY_FRAME;
+      if (sourceRef.current !== 'OFF' && engine) {
+        activeFrame = engine.sample();
+        listenersRef.current.forEach((fn) => fn(activeFrame));
 
-      listenersRef.current.forEach((fn) => fn(next));
+        if (now - lastUiPushRef.current >= 85) {
+          lastUiPushRef.current = now;
+          setFrame(activeFrame);
+          if (activeFrame.source === 'FILE') {
+            setFilePlaying(engine.getFileState().playing);
+          }
+        }
 
-      if (now - lastUiPushRef.current >= 85) {
-        lastUiPushRef.current = now;
-        setFrame(next);
-        if (next.source === 'FILE') {
-          setFilePlaying(engine.getFileState().playing);
+        if (activeFrame.active && now - lastHistoryPushRef.current >= 250) {
+          lastHistoryPushRef.current = now;
+          historyRef.current.push(frameToSnapshot(activeFrame));
+          if (historyRef.current.length > MAX_AUDIO_HISTORY_SAMPLES) {
+            historyRef.current.shift();
+          }
+          setSampleCount(historyRef.current.length);
         }
       }
 
-      if (next.active && now - lastHistoryPushRef.current >= 250) {
-        lastHistoryPushRef.current = now;
-        historyRef.current.push(frameToSnapshot(next));
-        if (historyRef.current.length > MAX_AUDIO_HISTORY_SAMPLES) {
-          historyRef.current.shift();
+      // Keep 2-phase sync calibration smoothly time-indexed between SSE ticks
+      const calSnap = syncCalibrationRef.current;
+      let liveCal = calSnap;
+      if (calSnap.enabled && (calSnap.stage === 'PHASE1_QUIESCE' || calSnap.stage === 'PHASE2_LOCK')) {
+        liveCal = evaluateTwoPhaseCalibration(calSnap, Date.now());
+        syncCalibrationRef.current = liveCal;
+        if (sourceRef.current === 'SYNTH' && engine && latestProbeSnapRef.current) {
+          engine.applyProbeTarget({
+            target: latestProbeSnapRef.current.target,
+            trimOffsetHz: trimRef.current,
+            monitorEnabled: monitorEnabledRef.current,
+            monitorGain: monitorGainRef.current,
+            probeMode: latestProbeSnapRef.current.probeMode,
+            syncCalibration: liveCal,
+          });
         }
-        setSampleCount(historyRef.current.length);
+        if (now - lastUiPushRef.current >= 65 || liveCal.stage === 'SYNCED') {
+          lastUiPushRef.current = now;
+          setSyncCalibration(liveCal);
+        }
       }
+
+      const probeWithLiveCal =
+        latestProbeSnapRef.current && liveCal !== latestProbeSnapRef.current.syncCalibration
+          ? { ...latestProbeSnapRef.current, syncCalibration: liveCal }
+          : latestProbeSnapRef.current;
+
+      const drive = stepAudioVisualDrive(
+        visualDriveRef.current,
+        visualInternalRef.current,
+        sourceRef.current !== 'OFF' ? activeFrame : null,
+        probeWithLiveCal,
+        dtSec,
+        now,
+        avSyncPrefsRef.current
+      );
+      visualListenersRef.current.forEach((fn) => fn(drive));
 
       rafRef.current = requestAnimationFrame(tick);
     };
@@ -469,6 +595,10 @@ export function useAudioTelemetry(): AudioTelemetryController {
         startLoop();
       }
     };
+
+    if (source === 'OFF') {
+      listenersRef.current.forEach((fn) => fn(EMPTY_TELEMETRY_FRAME));
+    }
 
     startLoop();
     document.addEventListener('visibilitychange', onVisibility);
@@ -514,6 +644,20 @@ export function useAudioTelemetry(): AudioTelemetryController {
       return;
     }
 
+    const prevSource = sourceRef.current;
+    const cal = startTwoPhaseCalibration(syncCalibrationRef.current, {
+      reason: 'source_switch',
+      fromLabel: prevSource,
+      toLabel: 'SYNTH',
+      modeId: activeSnap.probeMode,
+      adaptationRatePct: personalizationRef.current.adaptationRatePct,
+      freqErrorHz: 0,
+      loudnessDeltaDb: 0,
+      nowMs: Date.now(),
+    });
+    syncCalibrationRef.current = cal;
+    setSyncCalibration(cal);
+
     try {
       await engineRef.current.startSynth({
         target: activeSnap.target,
@@ -521,6 +665,7 @@ export function useAudioTelemetry(): AudioTelemetryController {
         monitorEnabled,
         monitorGain,
         probeMode: activeSnap.probeMode,
+        syncCalibration: cal,
       });
       setSource('SYNTH');
       setFileName(null);
@@ -550,6 +695,11 @@ export function useAudioTelemetry(): AudioTelemetryController {
       lastFrameAtMsRef.current = Date.now();
       setProbeState(next);
       setProbeStatus('LIVE');
+      if (next.syncCalibration) {
+        const evalCal = evaluateTwoPhaseCalibration(next.syncCalibration, Date.now());
+        syncCalibrationRef.current = evalCal;
+        setSyncCalibration(evalCal);
+      }
       if (next.continuityState) setContinuityState(next.continuityState);
       if (sourceRef.current === 'SYNTH' && engineRef.current && (!next.lease || next.lease.active)) {
         engineRef.current.applyProbeTarget({
@@ -558,6 +708,7 @@ export function useAudioTelemetry(): AudioTelemetryController {
           monitorEnabled: monitorEnabledRef.current,
           monitorGain: monitorGainRef.current,
           probeMode: next.probeMode,
+          syncCalibration: next.syncCalibration ?? syncCalibrationRef.current,
         });
       }
     } catch (err) {
@@ -650,25 +801,84 @@ export function useAudioTelemetry(): AudioTelemetryController {
     [postProbeCycle]
   );
 
+  const recalibrateAudioSync = useCallback(async () => {
+    if (probeStatus === 'LIVE') {
+      await postProbeCycle({ action: 'recalibrate_sync' });
+      return;
+    }
+    const cal = startTwoPhaseCalibration(syncCalibrationRef.current, {
+      reason: 'manual_recal',
+      fromLabel: sourceRef.current,
+      toLabel: 'Locked Sync',
+      modeId: probeState?.probeMode ?? 'DELIBERATE',
+      adaptationRatePct: personalizationRef.current.adaptationRatePct,
+      nowMs: Date.now(),
+    });
+    syncCalibrationRef.current = cal;
+    setSyncCalibration(cal);
+  }, [postProbeCycle, probeStatus, probeState?.probeMode]);
+
+  const toggleTwoPhaseSync = useCallback(async () => {
+    const nextEnabled = !syncCalibrationRef.current.enabled;
+    const optimistic: TwoPhaseSyncCalibration = {
+      ...syncCalibrationRef.current,
+      enabled: nextEnabled,
+      stage: nextEnabled ? syncCalibrationRef.current.stage : 'IDLE',
+      overallPct: nextEnabled ? syncCalibrationRef.current.overallPct : 100,
+      phase1Pct: nextEnabled ? syncCalibrationRef.current.phase1Pct : 100,
+      phase2Pct: nextEnabled ? syncCalibrationRef.current.phase2Pct : 100,
+      envelopeGain: 1,
+      cutoffDamp: 1,
+      spatialBlend: 1,
+    };
+    syncCalibrationRef.current = optimistic;
+    setSyncCalibration(optimistic);
+    if (probeStatus === 'LIVE') {
+      await postProbeCycle({ action: 'set_two_phase_sync', enabled: nextEnabled });
+    }
+  }, [postProbeCycle, probeStatus]);
+
   const startMic = useCallback(async () => {
     setErrorMsg(null);
     if (!engineRef.current) return;
+    const prevSource = sourceRef.current;
     try {
       await engineRef.current.startMic();
+      const cal = startTwoPhaseCalibration(syncCalibrationRef.current, {
+        reason: 'source_switch',
+        fromLabel: prevSource,
+        toLabel: 'MIC',
+        modeId: probeState?.probeMode ?? 'DELIBERATE',
+        adaptationRatePct: personalizationRef.current.adaptationRatePct,
+        nowMs: Date.now(),
+      });
+      syncCalibrationRef.current = cal;
+      setSyncCalibration(cal);
       setSource('MIC');
       setFileName(null);
       setFilePlaying(false);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Unable to access microphone.');
     }
-  }, []);
+  }, [probeState?.probeMode]);
 
   const startFile = useCallback(
     async (file: File) => {
       if (!engineRef.current) return;
       setErrorMsg(null);
+      const prevSource = sourceRef.current;
       try {
         const info = await engineRef.current.startFile(file, monitorEnabled, monitorGain);
+        const cal = startTwoPhaseCalibration(syncCalibrationRef.current, {
+          reason: 'source_switch',
+          fromLabel: prevSource,
+          toLabel: 'FILE',
+          modeId: probeState?.probeMode ?? 'DELIBERATE',
+          adaptationRatePct: personalizationRef.current.adaptationRatePct,
+          nowMs: Date.now(),
+        });
+        syncCalibrationRef.current = cal;
+        setSyncCalibration(cal);
         setSource('FILE');
         setFileName(info.name);
         setFilePlaying(true);
@@ -676,7 +886,7 @@ export function useAudioTelemetry(): AudioTelemetryController {
         setErrorMsg(err instanceof Error ? err.message : 'Unable to decode selected audio file.');
       }
     },
-    [monitorEnabled, monitorGain]
+    [monitorEnabled, monitorGain, probeState?.probeMode]
   );
 
   const toggleFilePlay = useCallback(async () => {
@@ -829,5 +1039,13 @@ export function useAudioTelemetry(): AudioTelemetryController {
     exportCsv,
     exportJson,
     subscribeFrame,
+    avSyncPrefs,
+    setAvSyncPrefs,
+    toggleAvSync,
+    visualDriveRef,
+    subscribeVisualDrive,
+    syncCalibration,
+    recalibrateAudioSync,
+    toggleTwoPhaseSync,
   };
 }

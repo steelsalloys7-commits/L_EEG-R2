@@ -4,6 +4,7 @@ import {
   SubThresholdLatticeCanvas,
   SubThresholdLatticeHandle,
 } from './SubThresholdLatticeCanvas';
+import { AudioVisualDrive } from '../services/audioVisualSync';
 
 export interface ProcessingOverlayStatus {
   title: string;
@@ -18,6 +19,7 @@ interface LatticeProcessingOverlayProps {
   status: ProcessingOverlayStatus;
   onDismiss: () => void;
   onToast?: (msg: string) => void;
+  audioDriveRef?: React.MutableRefObject<AudioVisualDrive>;
 }
 
 /**
@@ -28,6 +30,7 @@ export const LatticeProcessingOverlay: React.FC<LatticeProcessingOverlayProps> =
   status,
   onDismiss,
   onToast,
+  audioDriveRef,
 }) => {
   const latticeRef = useRef<SubThresholdLatticeHandle | null>(null);
   const [showMoire, setShowMoire] = useState(true);
@@ -65,6 +68,7 @@ export const LatticeProcessingOverlay: React.FC<LatticeProcessingOverlayProps> =
         paused={paused}
         tension={tension}
         ariaLabel={status.title}
+        audioDriveRef={audioDriveRef}
       />
 
       {/* Minimal top-left title & progress readout */}
@@ -144,10 +148,10 @@ export const LatticeProcessingOverlay: React.FC<LatticeProcessingOverlayProps> =
           </div>
 
           {/* Tension slider */}
-          <div className="flex min-w-[120px] max-w-[180px] flex-1 items-center gap-2">
+          <div className="flex min-w-[140px] max-w-[210px] flex-1 items-center gap-2">
             <label
               htmlFor="latticeTensionRange"
-              className="whitespace-nowrap font-mono-tech text-[10px] uppercase tracking-wider text-slate-400"
+              className="shrink-0 whitespace-nowrap font-mono-tech text-[10px] uppercase tracking-wider text-slate-400"
             >
               Tension
             </label>
@@ -159,8 +163,11 @@ export const LatticeProcessingOverlay: React.FC<LatticeProcessingOverlayProps> =
               step={0.005}
               value={tension}
               onChange={(e) => setTension(parseFloat(e.target.value))}
-              className="axiom-slider w-full"
+              className="axiom-slider"
             />
+            <span className="w-10 shrink-0 text-right font-mono-tech text-[10px] tabular-nums text-cyan-200">
+              {tension.toFixed(3)}
+            </span>
           </div>
 
           {/* Snapshot button */}
