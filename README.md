@@ -32,6 +32,8 @@ This repository maintains **two clearly separated tracks** side by side:
 
 ## Verification Commands
 
+📄 **[Download the step-by-step Termux / terminal guide (PDF)](https://github.com/steelsalloys7-commits/L_EEG-R2/raw/main/docs/wiki.pdf)**
+
 ### Web Application (root)
 
 ```bash
