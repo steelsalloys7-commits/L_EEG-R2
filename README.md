@@ -42,6 +42,7 @@ npm run build        # Builds production bundle into ./dist
 npm run test:probe   # Runs 16 automated DSP, lease, orbit, personalization & AV-sync checks
 npm run check:server # Runs Express wave-probe server smoke check
 npm run verify       # Runs lint + build + test:probe + check:server
+npm start            # Serves ./dist in production mode (run npm run build first)
 npm run preview      # Previews static production bundle
 ```
 

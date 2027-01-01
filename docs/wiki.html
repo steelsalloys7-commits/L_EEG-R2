@@ -108,6 +108,42 @@
 <li><span class="status-blocked">BLOCKED</span> in the authoring sandbox: Gradle/Kotlin compile, unit tests, lint, APK build and device test (Google Maven and SDK hosts unreachable). <span class="status-pass">PASS</span>: <code>scripts/verify_and_package.sh</code> (non-Android checks).</li>
 </ul>
 
+<h2 id="terminal">Terminal Quickstart (Termux &amp; normal terminal)</h2>
+<p>Type each command exactly as shown, one line at a time, pressing Enter after each.</p>
+<h3>A. Termux on Android</h3>
+<ol>
+<li>Install Termux from F-Droid, open it, then update packages: <code>pkg update &amp;&amp; pkg upgrade -y</code></li>
+<li>Install the tools: <code>pkg install -y git nodejs</code> (Node.js must be 22 or newer; check with <code>node -v</code>).</li>
+<li>Download the project: <code>git clone https://github.com/steelsalloys7-commits/L_EEG-R2.git</code></li>
+<li>Enter the folder: <code>cd L_EEG-R2</code></li>
+<li>Install dependencies: <code>npm install</code> (warnings about install scripts are harmless).</li>
+<li>Start the dev server: <code>npm run dev</code> &mdash; wait for <code>Server listening on http://0.0.0.0:3000</code>.</li>
+<li>Open <code>http://localhost:3000</code> in the phone browser. Stop the server with <kbd>Ctrl</kbd>+<kbd>C</kbd> (Termux: the <kbd>CTRL</kbd> extra key, then <kbd>C</kbd>).</li>
+<li>Keep audio running with the screen off: run <code>termux-wake-lock</code> before starting the server, and allow Termux and the browser to ignore battery optimisation.</li>
+</ol>
+<h3>B. Normal terminal (Linux / macOS / Windows WSL)</h3>
+<ol>
+<li>Install Node.js 22+ and git (for example <code>sudo apt install -y git nodejs npm</code>, or use <code>nvm install 22</code>).</li>
+<li><code>git clone https://github.com/steelsalloys7-commits/L_EEG-R2.git</code></li>
+<li><code>cd L_EEG-R2</code></li>
+<li><code>npm install</code></li>
+<li><code>npm run dev</code> &mdash; open <code>http://localhost:3000</code>.</li>
+</ol>
+<h3>C. Build and run the production bundle</h3>
+<ol>
+<li><code>npm install</code></li>
+<li><code>npm run build</code> &mdash; writes the bundle to <code>dist/</code>.</li>
+<li><code>npm start</code> &mdash; serves <code>dist/</code> in production mode (sets <code>NODE_ENV=production</code> itself).</li>
+<li>Change the port if 3000 is busy: <code>PORT=3100 npm start</code></li>
+<li>Run every check at once: <code>npm run verify</code> (lint, build, probe tests, server smoke check).</li>
+</ol>
+<h3>D. Troubleshooting</h3>
+<ul>
+<li><code>tsc: not found</code> or <code>vite: not found</code>: run <code>npm install</code> first.</li>
+<li><code>Port 24678 is already in use</code>: another dev server is running; stop it with <kbd>Ctrl</kbd>+<kbd>C</kbd>.</li>
+<li>Update later: <code>git pull</code> then <code>npm install</code>.</li>
+</ul>
+
 <h2 id="parity">6. SHA-256 Parity Manifest (hashes refreshed after the Retro 7 Hunt hint (see git log))</h2>
 <table>
 <thead><tr><th>File</th><th>SHA-256</th></tr></thead>
