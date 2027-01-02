@@ -48,7 +48,7 @@ npm start            # Serves ./dist in production mode (run npm run build first
 npm run preview      # Previews static production bundle
 ```
 
-### Native Android (`:app`, requires Android SDK + JDK 17 + Gradle 8.11.1 or CI)
+### Native Android (`:app`, requires Android SDK + JDK 17 + Gradle 9.9.4 or CI)
 
 ```bash
 scripts/android_dev.sh all              # Unit tests, offline debug APK build, SHA256SUMS verify
@@ -56,11 +56,11 @@ scripts/android_dev.sh install          # Install and launch offline debug APK v
 scripts/ble_permission_check.sh         # Verify API-appropriate BLE permissions on target device
 ```
 
-If `gradle/wrapper/gradle-wrapper.jar` is not yet generated locally, `gradlew` and `scripts/android_dev.sh` fall back to system `gradle` (provided automatically by GitHub Actions `gradle/actions/setup-gradle`). To generate the wrapper jar locally with Gradle 8.11.1 installed, run `gradle wrapper`.
+If `gradle/wrapper/gradle-wrapper.jar` is not yet generated locally, `gradlew` and `scripts/android_dev.sh` fall back to system `gradle` (provided automatically by GitHub Actions `gradle/actions/setup-gradle`). To generate the wrapper jar locally with Gradle 9.9.4 installed, run `gradle wrapper`.
 
 ## GitHub Actions Workflows
 
-- `.github/workflows/android.yml` — Pinned Actions (`checkout@v4`, `setup-java@v4`, `setup-android@v3`, `setup-gradle@v4`, `upload-artifact@v4`, `download-artifact@v4`, `android-emulator-runner@v2.38.0`); builds `:app` debug & optional signed/unsigned release APKs across `offline`/`lan`/`online` flavors with AGP `8.9.1` + Gradle `8.11.1`, runs unit tests & Android Lint, seals & verifies real APK `SHA256SUMS`, and verifies install + BLE permissions + `ACTION_ASSIST` on **API 30** and **API 36** (`google_apis` target, guarded KVM & boot-completion wait). See [GitHub Upload & Android APK Build Guide](./docs/ANDROID_CI_UPLOAD_GUIDE.md).
+- `.github/workflows/android.yml` — Pinned Actions (`checkout@v4`, `setup-java@v4`, `setup-android@v3`, `setup-gradle@v4`, `upload-artifact@v4`, `download-artifact@v4`, `android-emulator-runner@v2.38.0`); builds `:app` debug & optional signed/unsigned release APKs across `offline`/`lan`/`online` flavors with AGP `9.5.3` + Gradle `9.9.4`, runs unit tests & Android Lint, seals & verifies real APK `SHA256SUMS`, and verifies install + BLE permissions + `ACTION_ASSIST` on **API 30** and **API 36** (`google_apis` target, guarded KVM & boot-completion wait). See [GitHub Upload & Android APK Build Guide](./docs/ANDROID_CI_UPLOAD_GUIDE.md).
 - `.github/workflows/static.yml` — Node 22 client + server type-check and single subpath-safe Vite build deploying `./dist` to GitHub Pages.
 - `.github/workflows/jekyll-gh-pages.yml` — Manual dispatch only with `_config.yml` source exclusions (prevents Pages concurrency conflicts and JSX/Liquid build failures).
 - `.github/workflows/readme-watch.yml` — Validates relative Markdown links, referenced scripts, referenced workflows, and zero hardcoded secrets.
