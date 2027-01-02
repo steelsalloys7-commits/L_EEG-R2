@@ -8,7 +8,16 @@ APP_PKG="com.steelsalloys.leeg"
 APK_ROOT="$ROOT_DIR/app/build/outputs/apk"
 OFFLINE_DEBUG_DIR="$APK_ROOT/offline/debug"
 
+ensure_web_deps() {
+  # Gradle's buildWebAssets task runs `npm run build`, which needs node_modules.
+  if [[ ! -d "$ROOT_DIR/node_modules" ]]; then
+    echo "[android_dev] node_modules missing; running npm ci..."
+    (cd "$ROOT_DIR" && npm ci --no-audit --no-fund)
+  fi
+}
+
 run_gradle() {
+  ensure_web_deps
   if [[ -f "$ROOT_DIR/gradle/wrapper/gradle-wrapper.jar" ]]; then
     "$ROOT_DIR/gradlew" --no-daemon "$@"
   elif command -v gradle >/dev/null 2>&1; then
