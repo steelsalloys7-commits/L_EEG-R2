@@ -1,0 +1,69 @@
+name: Android Public Prerelease
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Prerelease tag (e.g. v0.1.0-pre.1)"
+        required: true
+        type: string
+  push:
+    tags:
+      - "v*-pre*"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: android-prerelease-${{ github.event.inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  prerelease:
+    name: Build APKs & publish prerelease
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      TAG: ${{ github.event.inputs.tag || github.ref_name }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: "platform-tools build-tools;36.0.0 platforms;android-36"
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.11.1"
+          cache-read-only: true
+
+      - name: Build debug APKs (installable without a signing key) and SHA-256
+        run: |
+          chmod +x gradlew scripts/android_dev.sh
+          scripts/android_dev.sh build all
+          scripts/android_dev.sh sha256
+
+      - name: Stage release assets
+        run: |
+          mkdir -p dist
+          cp app/build/outputs/apk/*/debug/*.apk dist/
+          (cd dist && sha256sum *.apk > SHA256SUMS && sha256sum -c SHA256SUMS)
+
+      - name: Publish public prerelease
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/* --clobber
+          else
+            gh release create "$TAG" dist/* \
+              --target "$GITHUB_SHA" \
+              --title "L_EEG-R2 $TAG (prerelease)" \
+              --prerelease \
+              --generate-notes
+          fi
