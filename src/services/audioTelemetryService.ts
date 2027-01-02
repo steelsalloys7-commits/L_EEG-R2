@@ -12,6 +12,7 @@
  * - FILE:  local audio file playback via HTMLAudioElement + MediaElementAudioSourceNode.
  */
 
+import { sampleOrbitAzimuth, updateOrbitClock } from './orbitClock';
 import {
   clampTargetToModeBounds,
   computeSpatialOrbitPositions,
@@ -471,6 +472,40 @@ export function createAudioTelemetryEngine(fftSize = 2048): AudioTelemetryEngine
     return true;
   };
 
+  let orbitInputs: {
+    elevationDeg: number;
+    spreadPct: number;
+    radiusM: number;
+    stereoWidth: number;
+    fallbackAzimuthDeg: number;
+  } | null = null;
+  let orbitTimer: number | null = null;
+
+  const applyOrbitNow = () => {
+    if (!ctx || !orbitInputs || !leftPanner || !rightPanner || !shimmerPanner) return;
+    const i = orbitInputs;
+    const az = sampleOrbitAzimuth(performance.now(), i.fallbackAzimuthDeg);
+    const orbit = computeSpatialOrbitPositions(az, i.elevationDeg, i.spreadPct, i.radiusM);
+    const now = ctx.currentTime;
+    const tc = 0.06;
+    applyPannerPoint(leftPanner, orbit.left, -i.stereoWidth, now, tc);
+    applyPannerPoint(rightPanner, orbit.right, i.stereoWidth, now, tc);
+    if (subPanner) applyPannerPoint(subPanner, orbit.sub, 0, now, tc * 1.5);
+    applyPannerPoint(shimmerPanner, orbit.shimmer, 0, now, tc * 1.2);
+  };
+
+  const startOrbitTimer = () => {
+    if (orbitTimer !== null) return;
+    orbitTimer = window.setInterval(() => {
+      if (!ctx || !leftPanner || ctx.state === 'closed') {
+        if (orbitTimer !== null) window.clearInterval(orbitTimer);
+        orbitTimer = null;
+        return;
+      }
+      applyOrbitNow();
+    }, 50);
+  };
+
   const teardownSource = (keepFileElement = false) => {
     for (const osc of [oscLeft, oscRight, oscSub, oscHarmonic, oscFocus, oscBeat, oscPan]) {
       try {
@@ -709,9 +744,9 @@ export function createAudioTelemetryEngine(fftSize = 2048): AudioTelemetryEngine
   ) => {
     if (!panner) return;
     if ('positionX' in panner && panner.positionX) {
-      setSmoothParam(panner.positionX, point.x, now, tc, 0.01);
-      setSmoothParam(panner.positionY, point.y, now, tc, 0.01);
-      setSmoothParam(panner.positionZ, point.z, now, tc, 0.01);
+      setSmoothParam(panner.positionX, point.x, now, tc, 0.002);
+      setSmoothParam(panner.positionY, point.y, now, tc, 0.002);
+      setSmoothParam(panner.positionZ, point.z, now, tc, 0.002);
     } else if ('setPosition' in panner && typeof panner.setPosition === 'function') {
       panner.setPosition(point.x, point.y, point.z);
     } else if ('pan' in panner && Number.isFinite(stereoFallback)) {
@@ -1009,11 +1044,19 @@ export function createAudioTelemetryEngine(fftSize = 2048): AudioTelemetryEngine
     safeTarget(oscBeat.frequency, p.beatHz, freqTc * 1.2, 0.03);
     safeTarget(oscPan.frequency, p.panRateHz, shimmerTc, 0.004);
 
-    const panTc = Math.max(0.42, Math.min(1.85, freqTc * (inPhase2 ? 1.55 : 1.85)));
-    applyPannerPoint(leftPanner, p.orbit.left, -p.width, now, panTc);
-    applyPannerPoint(rightPanner, p.orbit.right, p.width, now, panTc);
-    if (subPanner) applyPannerPoint(subPanner, p.orbit.sub, 0, now, panTc * 1.25);
-    applyPannerPoint(shimmerPanner, p.orbit.shimmer, 0, now, panTc * 1.15);
+    // Orbit follows a continuous clock (not the 250 ms stepped snapshot) with a short time
+    // constant; the old 0.4-1.9 s glide made audio trail the published azimuth and visuals.
+    const l = opts.target.listening;
+    orbitInputs = {
+      elevationDeg: Number.isFinite(l.elevationDeg) ? l.elevationDeg! : 0,
+      spreadPct: Number.isFinite(l.spread360Pct) ? l.spread360Pct! : p.width * 100,
+      radiusM: Number.isFinite(l.orbitRadiusM) ? l.orbitRadiusM! : 1.8,
+      stereoWidth: p.width,
+      fallbackAzimuthDeg: Number.isFinite(l.azimuthDeg) ? l.azimuthDeg! : 0,
+    };
+    updateOrbitClock(orbitInputs.fallbackAzimuthDeg, performance.now());
+    applyOrbitNow();
+    startOrbitTimer();
 
     safeTarget(panDepthGain.gain, p.panDepth, shimmerTc, 0.004);
     safeTarget(subGain.gain, p.subLevel, freqTc * 1.35, 0.002);

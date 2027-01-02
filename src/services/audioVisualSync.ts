@@ -9,6 +9,7 @@
  *   - Persistent AudioControlBar / AudioTelemetryPanel DOM meters
  */
 
+import { sampleOrbitAzimuth } from './orbitClock';
 import {
   computeSpatialOrbitPositions,
   type WaveProbeSnapshot,
@@ -201,7 +202,7 @@ export function stepAudioVisualDrive(
 
   // Spatial orbit lock (works identically whether audio monitor is live or probe-only)
   const listening = probe?.target.listening;
-  const azDeg = listening?.azimuthDeg ?? 0;
+  const azDeg = sampleOrbitAzimuth(performance.now(), listening?.azimuthDeg ?? 0);
   const elDeg = listening?.elevationDeg ?? 0;
   const spreadPct = listening?.spread360Pct ?? 0;
   const radiusM = listening?.orbitRadiusM ?? 1.8;

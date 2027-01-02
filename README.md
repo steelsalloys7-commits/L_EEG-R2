@@ -25,6 +25,7 @@ This repository maintains **two clearly separated tracks** side by side:
 - **Product Flavors**: `offline` (default, air-gapped loopback only), `lan`, and `online` (allowlisted HTTPS host only).
 - **Implemented** (pending GitHub Actions / local Android SDK execution):
   - Gradle root configuration, version catalog (`gradle/libs.versions.toml`), `gradlew`, and `:app` build script.
+  - APKs are universal: no `splits`/`abiFilters`/NDK, pure Kotlin + bundled web assets, so one APK runs on arm64-v8a, armeabi-v7a, x86 and x86_64 (API 29–36).
   - `MainActivity` handling `ACTION_ASSIST` + live device capability readout (`RoleManager.ROLE_ASSISTANT`, `SpeechRecognizer` availability, API level) + API 29–36 BLE permission manifest.
   - Kotlin ports + JUnit tests: `TripartiteAuthorityGate`, `ShieldLowstackPolicy`, `NetworkPolicy`, `PressureBandChecks`, `OdmLoopbackClient` (fail-closed `127.0.0.1` / `localhost` health client), and `AssistantPipeline` (`DeviceCapabilityProfile`, `DeviceAdjustmentOverrides`, `CapabilityRegistry`, `LocalIntentRouter`, `UserApprovalGate`, `AllowlistedDeviceActionExecutor`, and `AssistantSession`).
 - **Deferred (not yet implemented)**:

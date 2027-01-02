@@ -2,6 +2,7 @@ import {
   DEFAULT_PROBE_PERSONALIZATION,
   WAVE_PROBE_LOCK_BOUNDS,
   WAVE_ROUND_PRESETS,
+  computeFocusBuildupCurve,
   getListeningProfileSpec,
   getProbeModeSpec,
   isListeningProfileId,
@@ -245,6 +246,31 @@ export function buildLocalProbeSnapshot(state: LocalProbeState, nowMs: number): 
 
   const binauralSplitHz = Math.min(beatHz, beatHz * profile.binauralFactor * mode.binauralScale);
   const spread = (p.spatialSpreadPct ?? 68) / 100;
+
+  // Mirrors server.ts computeListeningParams orbit math (server phase advances once per 250 ms tick)
+  const orbitPhase = (uptimeMs / 250) * mode.phaseStepRad;
+  const orbitSpeedNorm = (p.orbitSpeedPct ?? 36) / 100;
+  const maxModeSpread = sleep ? 72 : 100;
+  const spread360Pct = profile.binauralFactor <= 0.005
+    ? 0
+    : Number(Math.max(0, Math.min(maxModeSpread, (0.28 + spread * 0.72) * profile.stereoWidthBase * mode.widthScale * 115)).toFixed(1));
+  const orbitRateFactor = (sleep ? 0.28 : 0.75) + orbitSpeedNorm * (sleep ? 0.65 : 1.85);
+  const azimuthDeg = Number(((((orbitPhase * orbitRateFactor * 180) / Math.PI) % 360) + 360) % 360).toFixed(1);
+  const elevationDeg = Number((Math.sin(orbitPhase * 0.43) * (sleep ? 14 : 34) * (spread360Pct / 100)).toFixed(1));
+  const orbitRadiusM = Number(
+    Math.max(1.05, Math.min(3.1, 1.15 + (spread360Pct / 100) * 1.45 + (weights.alpha - weights.delta) * 0.35)).toFixed(2),
+  );
+  const smoother = (x: number) => {
+    const t = Math.max(0, Math.min(1, x));
+    return t * t * t * (t * (t * 6 - 15) + 10);
+  };
+  const edge = 0.26;
+  const morphNorm = progress < edge
+    ? 0.78 + 0.22 * smoother(progress / edge)
+    : progress > 1 - edge
+      ? 0.8 + 0.2 * smoother((1 - progress) / edge)
+      : 1;
+  const focusCurve = computeFocusBuildupCurve(progress, p.focusBuildupPct ?? 40, p.tensionDensityPct ?? 28, state.probeMode);
   const crystallizationPct = state.autonomousSync ? Math.round(progress * 100) : 0;
 
   return {
@@ -286,6 +312,13 @@ export function buildLocalProbeSnapshot(state: LocalProbeState, nowMs: number): 
         perceptualTrimDb: Math.max(-14, Math.min(0, mode.modeTrimDb - 2)),
         isochronicPulseDepth: Math.min(1, preset.modulationDepth * profile.pulseScale * mode.pulseScale),
         crystallizationPct,
+        azimuthDeg: Number(azimuthDeg),
+        elevationDeg,
+        spread360Pct,
+        orbitRadiusM,
+        transitionMorphPct: Number((morphNorm * 100).toFixed(1)),
+        tensionDensityNorm: focusCurve.tensionDensityNorm,
+        focusBuildupNorm: focusCurve.focusBuildupNorm,
         crystalState: !state.autonomousSync ? 'HOLDING' : crystallizationPct >= 100 ? 'LOCKED' : 'CONVERGING',
       },
     },

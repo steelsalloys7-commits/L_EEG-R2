@@ -1,4 +1,5 @@
-import React, { useEffect, useRef } from 'react';
+import { sampleOrbitAzimuth } from '../services/orbitClock';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   AudioWaveform,
   Download,
@@ -48,6 +49,12 @@ interface AudioTelemetryPanelProps {
  */
 export const AudioTelemetryPanel: React.FC<AudioTelemetryPanelProps> = ({ audio }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const [, setOrbitFrame] = useState(0);
+  useEffect(() => {
+    // Re-render the radar at ~20 fps so it tracks the same continuous orbit clock as the audio
+    const id = window.setInterval(() => setOrbitFrame((n) => (n + 1) % 1024), 50);
+    return () => window.clearInterval(id);
+  }, []);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const avBassBarRef = useRef<HTMLDivElement | null>(null);
   const avMidBarRef = useRef<HTMLDivElement | null>(null);
@@ -677,7 +684,7 @@ export const AudioTelemetryPanel: React.FC<AudioTelemetryPanelProps> = ({ audio 
 
         {/* Live 360° Binaural Orbital Field Radar */}
         {(() => {
-          const az = listening?.azimuthDeg ?? 0;
+          const az = sampleOrbitAzimuth(performance.now(), listening?.azimuthDeg ?? 0);
           const el = listening?.elevationDeg ?? 0;
           const sp = listening?.spread360Pct ?? (personalization.spatialSpreadPct ?? 68);
           const rad = listening?.orbitRadiusM ?? 1.8;
