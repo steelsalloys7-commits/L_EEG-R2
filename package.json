@@ -16,6 +16,7 @@
     "lint": "tsc --noEmit && tsc -p tsconfig.server.json --noEmit",
     "check:server": "node scripts/ci_server_smoke.mjs",
     "test:probe": "node --import tsx scripts/test_probe_lease_dsp.mjs",
+    "build:android-assets": "bash scripts/build_android_assets.sh",
     "verify": "npm run lint && npm run build && npm run test:probe && npm run check:server"
   },
   "dependencies": {

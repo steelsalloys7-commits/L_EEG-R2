@@ -27,6 +27,8 @@ import {
   DeviceCapabilityProfile,
   executeApprovedAction,
   executeReadOnlyIntent,
+  getNativeTtsStatus,
+  hasAndroidTtsBridge,
   listLocalTtsVoices,
   loadDeviceOverrides,
   PIPELINE_NODES,
@@ -36,6 +38,8 @@ import {
   saveDeviceOverrides,
   speakLocalReply,
   startBrowserSpeechRecognition,
+  stopLocalTts,
+  subscribeAndroidTtsStatus,
 } from '../services/localAssistantEngine';
 import { HudCard } from './HudPrimitives';
 
@@ -94,31 +98,59 @@ export const AssistantTab: React.FC<AssistantTabProps> = ({ callbacks, onToast }
   ]);
 
   const recognizerRef = useRef<{ stop: () => void } | null>(null);
+  const ttsRateRef = useRef<number>(overrides.ttsRate);
+  ttsRateRef.current = overrides.ttsRate;
 
-  // Load TTS voices dynamically once browser populates them
+  // Load TTS voices dynamically and listen to native AndroidTts status events
   useEffect(() => {
     setVoices(listLocalTtsVoices());
+
+    const initialNative = getNativeTtsStatus();
+    if (
+      initialNative &&
+      (initialNative.state === 'missing_language_data' ||
+        initialNative.state === 'unsupported_language' ||
+        initialNative.state === 'error')
+    ) {
+      setSpeechNotice(initialNative.message || 'Native TTS unavailable for the device language');
+    }
+
+    const unsubNative = subscribeAndroidTtsStatus((status) => {
+      if (status.state === 'ready' && status.utteranceState === 'idle') {
+        setVoices(listLocalTtsVoices());
+        setTtsStatus(status.message || 'TTS finished → Session');
+      } else if (status.utteranceState === 'started') {
+        setTtsStatus(`Speaking via AndroidTts (${ttsRateRef.current.toFixed(1)}×)`);
+      } else if (
+        status.state === 'missing_language_data' ||
+        status.state === 'unsupported_language' ||
+        status.state === 'error' ||
+        status.utteranceState.startsWith('error')
+      ) {
+        const errMsg = status.message || 'Native TTS unavailable for the device language';
+        setTtsStatus(errMsg);
+        setSpeechNotice(errMsg);
+      }
+    });
+
     if (typeof window !== 'undefined' && window.speechSynthesis) {
       const handleVoices = () => setVoices(listLocalTtsVoices());
       window.speechSynthesis.addEventListener?.('voiceschanged', handleVoices);
       return () => {
+        unsubNative();
         window.speechSynthesis.removeEventListener?.('voiceschanged', handleVoices);
       };
     }
-    return undefined;
+    return () => {
+      unsubNative();
+    };
   }, []);
 
-  // Cleanup active speech recognizer on unmount
+  // Cleanup active speech recognizer and TTS playback on unmount
   useEffect(() => {
     return () => {
       recognizerRef.current?.stop();
-      if (typeof window !== 'undefined' && window.speechSynthesis) {
-        try {
-          window.speechSynthesis.cancel();
-        } catch {
-          // Ignore
-        }
-      }
+      stopLocalTts();
     };
   }, []);
 
@@ -169,6 +201,9 @@ export const AssistantTab: React.FC<AssistantTabProps> = ({ callbacks, onToast }
       pushEvents([makeEvent('SESSION', 'FEEDBACK', doneStatus, 'G → C')]);
     });
     setTtsStatus(ttsRes.status);
+    if (!ttsRes.spoke && overrides.ttsEnabled && hasAndroidTtsBridge()) {
+      setSpeechNotice(ttsRes.status);
+    }
     pushEvents([
       makeEvent('TTS_ADAPTER', 'FEEDBACK', ttsRes.status, 'G → C'),
       ...sourceEvents,
@@ -349,8 +384,8 @@ export const AssistantTab: React.FC<AssistantTabProps> = ({ callbacks, onToast }
   const selectedNodeInfo = PIPELINE_NODES.find((n) => n.id === selectedNode) ?? PIPELINE_NODES[3];
 
   const stopSpeaking = () => {
-    if (typeof window !== 'undefined' && window.speechSynthesis) {
-      window.speechSynthesis.cancel();
+    if (hasAndroidTtsBridge() || (typeof window !== 'undefined' && window.speechSynthesis)) {
+      stopLocalTts();
       setTtsStatus('Stopped');
     }
   };

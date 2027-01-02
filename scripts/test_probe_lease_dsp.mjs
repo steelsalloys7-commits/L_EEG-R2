@@ -17,6 +17,7 @@ import {
 } from '../shared/probeLeaseDsp.ts';
 import {
   clampTargetToModeBounds,
+  computeFocusBuildupCurve,
   computeSpatialOrbitPositions,
   computeTwoPhaseDurations,
   DEFAULT_PROBE_PERSONALIZATION,
@@ -370,6 +371,8 @@ const RAMP = 32;
     adaptationRatePct: 30,
     spatialSpreadPct: DEFAULT_PROBE_PERSONALIZATION.spatialSpreadPct,
     orbitSpeedPct: DEFAULT_PROBE_PERSONALIZATION.orbitSpeedPct,
+    tensionDensityPct: DEFAULT_PROBE_PERSONALIZATION.tensionDensityPct,
+    focusBuildupPct: DEFAULT_PROBE_PERSONALIZATION.focusBuildupPct,
   });
   console.log('[PASS] 11. sanitizeProbePersonalization() clamps bounds & merges partials');
 }
@@ -606,6 +609,48 @@ const RAMP = 32;
   stepAudioVisualDrive(drive, internal, loudFrame, p2Probe, 0.016, 3600, DEFAULT_AV_SYNC_PREFS);
   assert.equal(drive.syncCalPhase, 2);
   console.log('[PASS] 18. stepAudioVisualDrive() P1 onset suppression & P2 phase tracking');
+}
+
+// 19. computeFocusBuildupCurve() smooths round bloom, tapers exit, clamps SLEEP <= 0.34, and bounds tension/buildup inputs
+{
+  const bounds = sanitizeProbePersonalization({ tensionDensityPct: 160, focusBuildupPct: -15 });
+  assert.equal(bounds.tensionDensityPct, 100);
+  assert.equal(bounds.focusBuildupPct, 0);
+
+  const bStart = computeFocusBuildupCurve(0.0, 90, 75, 'DELIBERATE');
+  const bMid = computeFocusBuildupCurve(0.42, 90, 75, 'DELIBERATE');
+  const bPeak = computeFocusBuildupCurve(0.84, 90, 75, 'DELIBERATE');
+  const bExit = computeFocusBuildupCurve(0.99, 90, 75, 'DELIBERATE');
+  assert.ok(
+    bStart.focusBuildupNorm < bMid.focusBuildupNorm && bMid.focusBuildupNorm < bPeak.focusBuildupNorm,
+    `Expected monotonic rise in DELIBERATE: ${bStart.focusBuildupNorm} -> ${bMid.focusBuildupNorm} -> ${bPeak.focusBuildupNorm}`
+  );
+  assert.ok(
+    bExit.focusBuildupNorm < bPeak.focusBuildupNorm,
+    `Expected exit taper before boundary: ${bPeak.focusBuildupNorm} -> ${bExit.focusBuildupNorm}`
+  );
+  assert.ok(
+    bStart.tensionDensityNorm < bPeak.tensionDensityNorm,
+    `Expected tension density to swell with buildup: ${bStart.tensionDensityNorm} -> ${bPeak.tensionDensityNorm}`
+  );
+
+  const sleepPeak = computeFocusBuildupCurve(0.84, 100, 100, 'SLEEP');
+  assert.ok(sleepPeak.tensionDensityNorm <= 0.34, `SLEEP tensionDensityNorm must stay <= 0.34, got ${sleepPeak.tensionDensityNorm}`);
+  assert.ok(sleepPeak.focusBuildupNorm <= 0.55, `SLEEP focusBuildupNorm must stay <= 0.55, got ${sleepPeak.focusBuildupNorm}`);
+
+  const zeroTension = computeFocusBuildupCurve(0.5, 0, 0, 'DELIBERATE');
+  assert.equal(zeroTension.tensionDensityNorm, 0, '0% tensionDensityPct must yield 0 tensionDensityNorm');
+  console.log('[PASS] 19. computeFocusBuildupCurve() monotonic rise, exit taper & SLEEP ceiling');
+}
+
+// 20. TTS adapter safe fallback contract when no AndroidTts bridge / speechSynthesis exists
+{
+  const { hasAndroidTtsBridge, getNativeTtsStatus, listLocalTtsVoices, stopLocalTts } = await import('../src/services/localAssistantEngine.ts');
+  assert.equal(hasAndroidTtsBridge(), false);
+  assert.equal(getNativeTtsStatus(), null);
+  assert.deepEqual(listLocalTtsVoices(), []);
+  assert.doesNotThrow(() => stopLocalTts());
+  console.log('[PASS] 20. TTS bridge adapter safe fallback without window.AndroidTts');
 }
 
 console.log('ALL_PASS3_ADVERSARIAL_CHECKS_OK');

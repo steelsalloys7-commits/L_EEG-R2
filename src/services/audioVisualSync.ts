@@ -106,6 +106,10 @@ export interface AudioVisualDrive {
   syncCalPhase?: 0 | 1 | 2;
   /** Normalized 2-phase calibration progress 0..1 */
   syncCalProgress?: number;
+  /** Effective harmonic tension density 0..1 */
+  tensionDensity?: number;
+  /** Progressive focus buildup curve 0..1 */
+  focusBuildup?: number;
 }
 
 export interface AudioVisualInternalState {
@@ -141,6 +145,8 @@ export function createEmptyAudioVisualDrive(): AudioVisualDrive {
     timestampMs: 0,
     syncCalPhase: 0,
     syncCalProgress: 1,
+    tensionDensity: 0.18,
+    focusBuildup: 0.45,
   };
 }
 
@@ -215,6 +221,20 @@ export function stepAudioVisualDrive(
   const calDamp = calPhase !== 0 && cal ? clamp01(cal.cutoffDamp) : 1;
   drive.syncCalPhase = calPhase;
   drive.syncCalProgress = cal ? clamp01(cal.overallPct / 100) : 1;
+  drive.tensionDensity = smoothFollow(
+    drive.tensionDensity ?? 0.18,
+    enabled ? clamp01(listening?.tensionDensityNorm ?? 0.18) : 0,
+    safeDt,
+    0.35,
+    0.55
+  );
+  drive.focusBuildup = smoothFollow(
+    drive.focusBuildup ?? 0.45,
+    enabled ? clamp01(listening?.focusBuildupNorm ?? 0.45) : 0,
+    safeDt,
+    0.45,
+    0.65
+  );
 
   drive.orbitAzimuthRad = (azDeg * Math.PI) / 180;
   drive.orbitElevationRad = (elDeg * Math.PI) / 180;

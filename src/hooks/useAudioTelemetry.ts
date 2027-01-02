@@ -238,6 +238,73 @@ export function useAudioTelemetry(): AudioTelemetryController {
     };
   }, []);
 
+  const nativeProbeActiveRef = useRef<boolean>(false);
+
+  // Bridge live frames from the native Android foreground ProbeCaptureService when present.
+  // Regular browsers (no window.AndroidProbe) skip this path completely.
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const bridge = (window as unknown as {
+      AndroidProbe?: {
+        latestFrame?: () => string;
+        isRunning?: () => boolean;
+      };
+    }).AndroidProbe;
+    if (!bridge || typeof bridge.latestFrame !== 'function') return;
+
+    const handleNativeFrame = (ev: Event) => {
+      const detail = (ev as CustomEvent<AudioTelemetryFrame>).detail;
+      if (!detail || !Array.isArray(detail.bands) || detail.bands.length !== 7) return;
+      // Do not overwrite active Web Audio SYNTH/FILE playback if user explicitly selected one.
+      if (sourceRef.current === 'SYNTH' || sourceRef.current === 'FILE') return;
+      nativeProbeActiveRef.current = true;
+      if (sourceRef.current !== 'MIC') {
+        setSource('MIC');
+      }
+      listenersRef.current.forEach((fn) => fn(detail));
+      setFrame(detail);
+      const now = performance.now();
+      if (detail.active && now - lastHistoryPushRef.current >= 250) {
+        lastHistoryPushRef.current = now;
+        historyRef.current.push(frameToSnapshot(detail));
+        if (historyRef.current.length > MAX_AUDIO_HISTORY_SAMPLES) {
+          historyRef.current.shift();
+        }
+        setSampleCount(historyRef.current.length);
+      }
+      const drive = stepAudioVisualDrive(
+        visualDriveRef.current,
+        visualInternalRef.current,
+        detail,
+        latestProbeSnapRef.current,
+        0.08,
+        now,
+        avSyncPrefsRef.current
+      );
+      visualListenersRef.current.forEach((fn) => fn(drive));
+    };
+
+    const handleNativeStatus = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ running?: boolean; state?: string; statusMessage?: string }>).detail;
+      if (!detail) return;
+      if (detail.state === 'error' && detail.statusMessage) {
+        nativeProbeActiveRef.current = false;
+        setErrorMsg(detail.statusMessage);
+      } else if (!detail.running && (nativeProbeActiveRef.current || sourceRef.current === 'MIC')) {
+        nativeProbeActiveRef.current = false;
+        setSource('OFF');
+        setFrame(EMPTY_TELEMETRY_FRAME);
+      }
+    };
+
+    window.addEventListener('android-probe-frame', handleNativeFrame);
+    window.addEventListener('android-probe-status', handleNativeStatus);
+    return () => {
+      window.removeEventListener('android-probe-frame', handleNativeFrame);
+      window.removeEventListener('android-probe-status', handleNativeStatus);
+    };
+  }, []);
+
   // Latest probe snapshot ref so hidden tabs skip React re-renders while keeping audio locked
   const latestProbeSnapRef = useRef<WaveProbeSnapshot | null>(null);
 
@@ -525,7 +592,7 @@ export function useAudioTelemetry(): AudioTelemetryController {
 
       const engine = engineRef.current;
       let activeFrame: AudioTelemetryFrame = EMPTY_TELEMETRY_FRAME;
-      if (sourceRef.current !== 'OFF' && engine) {
+      if (sourceRef.current !== 'OFF' && engine && !nativeProbeActiveRef.current) {
         activeFrame = engine.sample();
         listenersRef.current.forEach((fn) => fn(activeFrame));
 
@@ -659,6 +726,7 @@ export function useAudioTelemetry(): AudioTelemetryController {
     setSyncCalibration(cal);
 
     try {
+      nativeProbeActiveRef.current = false;
       await engineRef.current.startSynth({
         target: activeSnap.target,
         trimOffsetHz,
@@ -843,6 +911,7 @@ export function useAudioTelemetry(): AudioTelemetryController {
     if (!engineRef.current) return;
     const prevSource = sourceRef.current;
     try {
+      nativeProbeActiveRef.current = false;
       await engineRef.current.startMic();
       const cal = startTwoPhaseCalibration(syncCalibrationRef.current, {
         reason: 'source_switch',
@@ -868,6 +937,7 @@ export function useAudioTelemetry(): AudioTelemetryController {
       setErrorMsg(null);
       const prevSource = sourceRef.current;
       try {
+        nativeProbeActiveRef.current = false;
         const info = await engineRef.current.startFile(file, monitorEnabled, monitorGain);
         const cal = startTwoPhaseCalibration(syncCalibrationRef.current, {
           reason: 'source_switch',
@@ -900,6 +970,7 @@ export function useAudioTelemetry(): AudioTelemetryController {
   }, [source]);
 
   const stop = useCallback(() => {
+    nativeProbeActiveRef.current = false;
     engineRef.current?.stop();
     setSource('OFF');
     setProbeLifecycleState('stopped');

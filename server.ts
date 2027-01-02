@@ -8,6 +8,7 @@ import {
   WAVE_PROBE_LOCK_BOUNDS,
   WAVE_ROUND_PRESETS,
   clampTargetToModeBounds,
+  computeFocusBuildupCurve,
   evaluateTwoPhaseCalibration,
   getListeningProfileSpec,
   getProbeModeSpec,
@@ -480,11 +481,19 @@ function computeListeningParams(
 
   const complexityNorm = probe.personalization.complexityPct / 100;
   const diversionNorm = probe.personalization.goalDiversionPct / 100;
-  const qComplexityScale = 0.78 + complexityNorm * 0.62;
-  const shimmerComplexityScale = 0.55 + complexityNorm * 1.05;
-  const widthComplexityScale = 0.68 + complexityNorm * 0.52;
-  const panComplexityScale = 0.6 + complexityNorm * 0.95;
-  const pulseComplexityScale = 0.6 + complexityNorm * 0.8;
+  const focusCurve = computeFocusBuildupCurve(
+    progress,
+    probe.personalization.focusBuildupPct ?? 40,
+    probe.personalization.tensionDensityPct ?? 28,
+    modeId
+  );
+  const tensionNorm = focusCurve.tensionDensityNorm;
+  const buildupNorm = focusCurve.focusBuildupNorm;
+  const qComplexityScale = 0.78 + complexityNorm * 0.56 + tensionNorm * 0.24;
+  const shimmerComplexityScale = 0.55 + complexityNorm * 0.92 + tensionNorm * 0.32 * buildupNorm;
+  const widthComplexityScale = 0.68 + complexityNorm * 0.48 + buildupNorm * 0.1;
+  const panComplexityScale = 0.6 + complexityNorm * 0.9;
+  const pulseComplexityScale = 0.6 + complexityNorm * 0.72 + tensionNorm * 0.24;
 
   // Autonomous crystallization curve: eases rapidly into harmonic lock during each round
   // Goal diversion intentionally softens reported lock % while exploring off-baseline goals
@@ -607,6 +616,8 @@ function computeListeningParams(
     spread360Pct,
     orbitRadiusM,
     transitionMorphPct,
+    tensionDensityNorm: tensionNorm,
+    focusBuildupNorm: buildupNorm,
   };
 }
 
@@ -992,7 +1003,9 @@ async function createServer() {
       const majorShift =
         Math.abs((nextP.spatialSpreadPct ?? 68) - (prevP.spatialSpreadPct ?? 68)) >= 18 ||
         Math.abs(nextP.goalDiversionPct - prevP.goalDiversionPct) >= 20 ||
-        Math.abs(nextP.diversionBiasPct - prevP.diversionBiasPct) >= 30;
+        Math.abs(nextP.diversionBiasPct - prevP.diversionBiasPct) >= 30 ||
+        Math.abs((nextP.tensionDensityPct ?? 28) - (prevP.tensionDensityPct ?? 28)) >= 22 ||
+        Math.abs((nextP.focusBuildupPct ?? 40) - (prevP.focusBuildupPct ?? 40)) >= 24;
       if (majorShift) {
         const preset = WAVE_ROUND_PRESETS[probe.roundIndex] ?? WAVE_ROUND_PRESETS[0];
         const mode = getProbeModeSpec(probe.probeMode);

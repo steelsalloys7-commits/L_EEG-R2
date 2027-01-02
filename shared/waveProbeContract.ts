@@ -113,6 +113,9 @@ export interface WaveProbeListeningParams {
   spread360Pct?: number; // 0..100% all-round 360° spread (0 = mono-safe speaker mode)
   orbitRadiusM?: number; // 0.8..3.6 m virtual HRTF orbit radius
   transitionMorphPct?: number; // 0..100% round entry/exit transition envelope
+  // Optional additive tension-density & progressive focus buildup telemetry
+  tensionDensityNorm?: number; // 0..1 effective harmonic tension density
+  focusBuildupNorm?: number; // 0..1 progressive focus buildup curve within active round
 }
 
 export interface WaveProbeSynthTarget {
@@ -205,6 +208,10 @@ export interface ProbePersonalization {
   spatialSpreadPct?: number;
   /** 0..100 — Orbital 360° pan rotation speed across combined binaural field */
   orbitSpeedPct?: number;
+  /** 0..100 — Harmonic tension density (detuned unison poise, filter resonance & focus warmth) */
+  tensionDensityPct?: number;
+  /** 0..100 — Progressive focus buildup slope across each wave round */
+  focusBuildupPct?: number;
 }
 
 export const DEFAULT_PROBE_PERSONALIZATION: ProbePersonalization = {
@@ -214,6 +221,8 @@ export const DEFAULT_PROBE_PERSONALIZATION: ProbePersonalization = {
   adaptationRatePct: 50,
   spatialSpreadPct: 68,
   orbitSpeedPct: 36,
+  tensionDensityPct: 28,
+  focusBuildupPct: 40,
 };
 
 export interface SpatialPoint3D {
@@ -500,6 +509,8 @@ export function sanitizeProbePersonalization(
     adaptationRatePct: clampFinite(base.adaptationRatePct, DEFAULT_PROBE_PERSONALIZATION.adaptationRatePct, 0, 100),
     spatialSpreadPct: clampFinite(base.spatialSpreadPct, DEFAULT_PROBE_PERSONALIZATION.spatialSpreadPct ?? 68, 0, 100),
     orbitSpeedPct: clampFinite(base.orbitSpeedPct, DEFAULT_PROBE_PERSONALIZATION.orbitSpeedPct ?? 36, 0, 100),
+    tensionDensityPct: clampFinite(base.tensionDensityPct, DEFAULT_PROBE_PERSONALIZATION.tensionDensityPct ?? 28, 0, 100),
+    focusBuildupPct: clampFinite(base.focusBuildupPct, DEFAULT_PROBE_PERSONALIZATION.focusBuildupPct ?? 40, 0, 100),
   };
   if (!input || typeof input !== 'object') return safeBase;
   return {
@@ -509,7 +520,39 @@ export function sanitizeProbePersonalization(
     adaptationRatePct: clampFinite(input.adaptationRatePct, safeBase.adaptationRatePct, 0, 100),
     spatialSpreadPct: clampFinite(input.spatialSpreadPct, safeBase.spatialSpreadPct ?? 68, 0, 100),
     orbitSpeedPct: clampFinite(input.orbitSpeedPct, safeBase.orbitSpeedPct ?? 36, 0, 100),
+    tensionDensityPct: clampFinite(input.tensionDensityPct, safeBase.tensionDensityPct ?? 28, 0, 100),
+    focusBuildupPct: clampFinite(input.focusBuildupPct, safeBase.focusBuildupPct ?? 40, 0, 100),
   };
+}
+
+/**
+ * Pure monotonic quintic curve calculating progressive focus buildup and effective
+ * harmonic tension density within a wave round. Strictly damped inside SLEEP mode.
+ */
+export function computeFocusBuildupCurve(
+  progress: number,
+  buildupPct: number,
+  tensionPct: number,
+  modeId: ProbeModeId
+): { tensionDensityNorm: number; focusBuildupNorm: number } {
+  const safeProg = Math.max(0, Math.min(1, Number.isFinite(progress) ? progress : 0));
+  const safeBuild = Math.max(0, Math.min(1, (Number.isFinite(buildupPct) ? buildupPct : 40) / 100));
+  const safeTension = Math.max(0, Math.min(1, (Number.isFinite(tensionPct) ? tensionPct : 28) / 100));
+  const sleepCeiling = modeId === 'SLEEP' ? 0.34 : 1.0;
+
+  // Quintic ease-in-out with smooth exit taper over final 12% so rounds link seamlessly
+  const rampWindow = 0.72;
+  const rawRamp = safeProg <= rampWindow ? quinticSmootherStep(safeProg / rampWindow) : 1;
+  const exitTaper = safeProg > 0.88 ? 1 - 0.16 * quinticSmootherStep((safeProg - 0.88) / 0.12) : 1;
+
+  // Base floor ensures gentle stability at 0% buildup while high buildup swells noticeably across the round
+  const buildupFloor = 0.25 + (1 - safeBuild) * 0.45;
+  const focusRaw = (buildupFloor + (1 - buildupFloor) * rawRamp) * exitTaper;
+  const focusBuildupNorm = Number(Math.max(0, Math.min(1, focusRaw * (modeId === 'SLEEP' ? 0.55 : 1))).toFixed(3));
+  const tensionDensityNorm = Number(
+    Math.max(0, Math.min(sleepCeiling, safeTension * (0.42 + 0.58 * focusBuildupNorm) * sleepCeiling)).toFixed(3)
+  );
+  return { tensionDensityNorm, focusBuildupNorm };
 }
 
 /**

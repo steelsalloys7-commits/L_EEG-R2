@@ -13,6 +13,128 @@
 
 import { HudTab, RgbCognitiveModeId, ShaderPresetKey } from '../types/axiom';
 
+export type NativeTtsInitState =
+  | 'initializing'
+  | 'ready'
+  | 'missing_language_data'
+  | 'unsupported_language'
+  | 'error';
+
+export interface NativeTtsStatus {
+  state: NativeTtsInitState;
+  message: string;
+  utteranceState: string;
+  languageTag: string;
+  ready: boolean;
+}
+
+interface AndroidTtsBridge {
+  speak: (text: string, rate: number, voiceName: string) => void;
+  stop: () => void;
+  listVoices: () => string;
+  status: () => string;
+}
+
+const ANDROID_TTS_BRIDGE: AndroidTtsBridge | null =
+  typeof window !== 'undefined' &&
+  typeof (window as unknown as { AndroidTts?: Partial<AndroidTtsBridge> }).AndroidTts?.speak === 'function'
+    ? ((window as unknown as { AndroidTts: AndroidTtsBridge }).AndroidTts)
+    : null;
+
+export function hasAndroidTtsBridge(): boolean {
+  return ANDROID_TTS_BRIDGE !== null;
+}
+
+export function getNativeTtsStatus(): NativeTtsStatus | null {
+  if (!ANDROID_TTS_BRIDGE) return null;
+  try {
+    const raw = ANDROID_TTS_BRIDGE.status();
+    const parsed = JSON.parse(raw) as Partial<NativeTtsStatus>;
+    if (!parsed || typeof parsed.state !== 'string') return null;
+    return {
+      state: parsed.state as NativeTtsInitState,
+      message: typeof parsed.message === 'string' && parsed.message ? parsed.message : 'Native TTS status unavailable',
+      utteranceState: typeof parsed.utteranceState === 'string' ? parsed.utteranceState : 'idle',
+      languageTag: typeof parsed.languageTag === 'string' ? parsed.languageTag : '',
+      ready: Boolean(parsed.ready),
+    };
+  } catch {
+    return {
+      state: 'error',
+      message: 'Native TTS unavailable for the device language',
+      utteranceState: 'error:status_parse',
+      languageTag: '',
+      ready: false,
+    };
+  }
+}
+
+export function subscribeAndroidTtsStatus(listener: (status: NativeTtsStatus) => void): () => void {
+  if (typeof window === 'undefined') return () => {};
+  const handler = (event: Event) => {
+    const detail = (event as CustomEvent<Partial<NativeTtsStatus>>).detail;
+    if (!detail || typeof detail.state !== 'string') return;
+    listener({
+      state: detail.state as NativeTtsInitState,
+      message: typeof detail.message === 'string' && detail.message ? detail.message : 'Native TTS status update',
+      utteranceState: typeof detail.utteranceState === 'string' ? detail.utteranceState : 'idle',
+      languageTag: typeof detail.languageTag === 'string' ? detail.languageTag : '',
+      ready: Boolean(detail.ready),
+    });
+  };
+  window.addEventListener('android-tts-status', handler);
+  return () => {
+    window.removeEventListener('android-tts-status', handler);
+  };
+}
+
+export function stopLocalTts(): void {
+  if (ANDROID_TTS_BRIDGE) {
+    try {
+      ANDROID_TTS_BRIDGE.stop();
+    } catch {
+      // Ignore bridge teardown errors
+    }
+    return;
+  }
+  if (typeof window !== 'undefined' && window.speechSynthesis) {
+    try {
+      window.speechSynthesis.cancel();
+    } catch {
+      // Ignore browser cancel errors
+    }
+  }
+}
+
+function isNativeTtsUnavailableState(state: NativeTtsInitState): boolean {
+  return state === 'missing_language_data' || state === 'unsupported_language' || state === 'error';
+}
+
+function readBridgeVoices(): SpeechSynthesisVoice[] {
+  if (!ANDROID_TTS_BRIDGE) return [];
+  try {
+    const raw = ANDROID_TTS_BRIDGE.listVoices();
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed)) return [];
+    const out: SpeechSynthesisVoice[] = [];
+    for (const item of parsed) {
+      if (!item || typeof item !== 'object') continue;
+      const rec = item as { name?: unknown; lang?: unknown; localService?: unknown };
+      if (typeof rec.name !== 'string' || !rec.name.trim()) continue;
+      out.push({
+        default: out.length === 0,
+        lang: typeof rec.lang === 'string' ? rec.lang : '',
+        localService: typeof rec.localService === 'boolean' ? rec.localService : true,
+        name: rec.name,
+        voiceURI: rec.name,
+      } as SpeechSynthesisVoice);
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
 export type AssistantNodeId =
   | 'INVOCATION'
   | 'ROLE_ENTRY'
@@ -401,7 +523,7 @@ export function detectDeviceCapabilities(): DeviceCapabilityProfile {
     touchCapable,
     onLine: navigator.onLine,
     speechSttAvailable: getSpeechRecognitionCtor() !== null,
-    ttsAvailable: typeof window.speechSynthesis !== 'undefined',
+    ttsAvailable: Boolean(ANDROID_TTS_BRIDGE || typeof window.speechSynthesis !== 'undefined'),
     micApiAvailable: Boolean(navigator.mediaDevices?.getUserMedia),
     // Web browsers cannot claim native Android RoleManager.ROLE_ASSISTANT.
     roleAssistantEligible: false,
@@ -830,6 +952,26 @@ export function speakLocalReply(
   if (!overrides.ttsEnabled) {
     return { spoke: false, status: 'TTS muted by local device override' };
   }
+  if (ANDROID_TTS_BRIDGE) {
+    const nativeStatus = getNativeTtsStatus();
+    if (nativeStatus && isNativeTtsUnavailableState(nativeStatus.state)) {
+      const msg = nativeStatus.message || 'Native TTS unavailable for the device language';
+      onDone?.(msg);
+      return { spoke: false, status: msg };
+    }
+    if (nativeStatus && nativeStatus.state === 'initializing') {
+      const msg = 'Native TTS initializing — text reply only';
+      return { spoke: false, status: msg };
+    }
+    try {
+      ANDROID_TTS_BRIDGE.speak(text, overrides.ttsRate, overrides.ttsVoiceName || '');
+      return { spoke: true, status: `Speaking via AndroidTts (${overrides.ttsRate.toFixed(1)}×)` };
+    } catch {
+      const msg = 'Native TTS unavailable for the device language';
+      onDone?.(msg);
+      return { spoke: false, status: msg };
+    }
+  }
   if (!profile.ttsAvailable || typeof window === 'undefined' || !window.speechSynthesis) {
     return { spoke: false, status: 'SpeechSynthesis unavailable — text reply only' };
   }
@@ -851,12 +993,31 @@ export function speakLocalReply(
 }
 
 export function listLocalTtsVoices(): SpeechSynthesisVoice[] {
-  if (typeof window === 'undefined' || !window.speechSynthesis) return [];
-  try {
-    return window.speechSynthesis.getVoices();
-  } catch {
-    return [];
+  const nativeVoices = readBridgeVoices();
+  let browserVoices: SpeechSynthesisVoice[] = [];
+  if (typeof window !== 'undefined' && window.speechSynthesis) {
+    try {
+      browserVoices = window.speechSynthesis.getVoices();
+    } catch {
+      browserVoices = [];
+    }
   }
+  if (nativeVoices.length === 0) return browserVoices;
+  const seen = new Set<string>();
+  const merged: SpeechSynthesisVoice[] = [];
+  for (const voice of nativeVoices) {
+    if (!seen.has(voice.name)) {
+      seen.add(voice.name);
+      merged.push(voice);
+    }
+  }
+  for (const voice of browserVoices) {
+    if (!seen.has(voice.name)) {
+      seen.add(voice.name);
+      merged.push(voice);
+    }
+  }
+  return merged;
 }
 
 export function startBrowserSpeechRecognition(

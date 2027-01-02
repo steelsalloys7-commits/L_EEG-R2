@@ -66,6 +66,67 @@ class OdmLoopbackClientTest {
         assertEquals(0, res.statusCode)
     }
 
+    @Test
+    fun rejectsNonLoopbackProbeMirrorEndpoint() {
+        val client = OdmLoopbackClient(baseUrl = "https://example.com")
+        assertNull(client.resolveProbeFrameUrl())
+        val res = client.postProbeFrame("""{"source":"MIC"}""")
+        assertFalse(res.ok)
+        assertEquals(0, res.statusCode)
+    }
+
+    @Test
+    fun postsProbeFrameToRealLoopbackServer() {
+        val server = ServerSocket(0, 1, loopback)
+        var capturedRequest = ""
+        val worker = thread(isDaemon = true) {
+            try {
+                server.accept().use { socket ->
+                    val reader = socket.getInputStream().bufferedReader(Charsets.ISO_8859_1)
+                    val requestLine = reader.readLine().orEmpty()
+                    var contentLength = 0
+                    while (true) {
+                        val line = reader.readLine() ?: break
+                        if (line.isEmpty()) break
+                        if (line.lowercase().startsWith("content-length:")) {
+                            contentLength = line.substringAfter(':').trim().toIntOrNull() ?: 0
+                        }
+                    }
+                    val buf = CharArray(contentLength)
+                    if (contentLength > 0) reader.read(buf, 0, contentLength)
+                    capturedRequest = "$requestLine|${String(buf)}"
+                    val body = """{"accepted":true}""".toByteArray(Charsets.UTF_8)
+                    val header = "HTTP/1.1 200 OK\r\n" +
+                        "Content-Type: application/json\r\n" +
+                        "Content-Length: ${body.size}\r\n" +
+                        "Connection: close\r\n\r\n"
+                    socket.getOutputStream().apply {
+                        write(header.toByteArray(Charsets.ISO_8859_1))
+                        write(body)
+                        flush()
+                    }
+                }
+            } catch (_: IOException) {
+                // Server socket closed by finally block
+            }
+        }
+        try {
+            val client = OdmLoopbackClient(
+                baseUrl = "http://127.0.0.1:${server.localPort}",
+                connectTimeoutMs = 1500,
+                readTimeoutMs = 1500,
+            )
+            val res = client.postProbeFrame("""{"source":"MIC","sampleRate":44100}""")
+            assertTrue(res.ok)
+            assertEquals(200, res.statusCode)
+            assertTrue(capturedRequest.startsWith("POST /api/probe/frame"))
+            assertTrue(capturedRequest.contains("\"sampleRate\":44100"))
+        } finally {
+            server.close()
+            worker.join(1000)
+        }
+    }
+
     private fun respondToHealthRequest(socket: Socket, jsonBody: String) {
         val reader = socket.getInputStream().bufferedReader(Charsets.ISO_8859_1)
         val requestLine = reader.readLine().orEmpty()

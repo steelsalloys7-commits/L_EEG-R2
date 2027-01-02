@@ -630,25 +630,27 @@ export const AudioTelemetryPanel: React.FC<AudioTelemetryPanelProps> = ({ audio 
           {[
             {
               label: 'Canonical',
-              sub: '0% divert · 68% 360°',
-              values: { complexityPct: 35, goalDiversionPct: 0, diversionBiasPct: 0, adaptationRatePct: 50, spatialSpreadPct: 68, orbitSpeedPct: 36 },
+              sub: '0% divert · 28% tens',
+              values: { complexityPct: 35, goalDiversionPct: 0, diversionBiasPct: 0, adaptationRatePct: 50, spatialSpreadPct: 68, orbitSpeedPct: 36, tensionDensityPct: 28, focusBuildupPct: 40 },
             },
             {
               label: 'Exploratory',
-              sub: '38% divert · 85% 360°',
-              values: { complexityPct: 68, goalDiversionPct: 38, diversionBiasPct: 20, adaptationRatePct: 45, spatialSpreadPct: 85, orbitSpeedPct: 58 },
+              sub: '38% divert · 54% tens',
+              values: { complexityPct: 68, goalDiversionPct: 38, diversionBiasPct: 20, adaptationRatePct: 45, spatialSpreadPct: 85, orbitSpeedPct: 58, tensionDensityPct: 54, focusBuildupPct: 68 },
             },
             {
               label: 'Deep Diverge',
-              sub: '75% divert · 100% 360°',
-              values: { complexityPct: 86, goalDiversionPct: 75, diversionBiasPct: -35, adaptationRatePct: 32, spatialSpreadPct: 100, orbitSpeedPct: 44 },
+              sub: '75% divert · 78% tens',
+              values: { complexityPct: 86, goalDiversionPct: 75, diversionBiasPct: -35, adaptationRatePct: 32, spatialSpreadPct: 100, orbitSpeedPct: 44, tensionDensityPct: 78, focusBuildupPct: 88 },
             },
           ].map((preset) => {
             const matches =
               personalization.complexityPct === preset.values.complexityPct &&
               personalization.goalDiversionPct === preset.values.goalDiversionPct &&
               personalization.diversionBiasPct === preset.values.diversionBiasPct &&
-              (personalization.spatialSpreadPct ?? 68) === preset.values.spatialSpreadPct;
+              (personalization.spatialSpreadPct ?? 68) === preset.values.spatialSpreadPct &&
+              (personalization.tensionDensityPct ?? 28) === preset.values.tensionDensityPct &&
+              (personalization.focusBuildupPct ?? 40) === preset.values.focusBuildupPct;
             return (
               <button
                 key={preset.label}
@@ -967,6 +969,60 @@ export const AudioTelemetryPanel: React.FC<AudioTelemetryPanelProps> = ({ audio 
             />
             <p className="text-[9px] leading-snug text-slate-400">
               Controls glide & convergence speed ({probeState ? `${probeState.target.synthGlideSec.toFixed(2)}s glide` : 'adaptive glide'})
+            </p>
+          </div>
+
+          <div className="flex min-w-0 flex-col gap-0.5">
+            <div className="flex items-center justify-between gap-2 text-[10px]">
+              <label htmlFor="probe-tension-slider" className="truncate font-semibold text-slate-300">
+                Tension Density
+              </label>
+              <span className="shrink-0 whitespace-nowrap font-mono-tech font-bold text-[#FFAA00] tabular-nums">
+                {personalization.tensionDensityPct ?? 28}%
+              </span>
+            </div>
+            <input
+              id="probe-tension-slider"
+              type="range"
+              min={0}
+              max={100}
+              step={1}
+              value={personalization.tensionDensityPct ?? 28}
+              onChange={(e) => audio.setPersonalization({ tensionDensityPct: Number(e.target.value) })}
+              className="axiom-slider amber"
+            />
+            <p className="text-[9px] leading-snug text-slate-400">
+              Warm detune, filter Q & stereo swell
+              {listening?.tensionDensityNorm !== undefined
+                ? ` (${Math.round(listening.tensionDensityNorm * 100)}% eff.)`
+                : ''}
+            </p>
+          </div>
+
+          <div className="flex min-w-0 flex-col gap-0.5">
+            <div className="flex items-center justify-between gap-2 text-[10px]">
+              <label htmlFor="probe-buildup-slider" className="truncate font-semibold text-slate-300">
+                Focus Buildup
+              </label>
+              <span className="shrink-0 whitespace-nowrap font-mono-tech font-bold text-[#00FF9D] tabular-nums">
+                {personalization.focusBuildupPct ?? 40}%
+              </span>
+            </div>
+            <input
+              id="probe-buildup-slider"
+              type="range"
+              min={0}
+              max={100}
+              step={1}
+              value={personalization.focusBuildupPct ?? 40}
+              onChange={(e) => audio.setPersonalization({ focusBuildupPct: Number(e.target.value) })}
+              className="axiom-slider green"
+            />
+            <p className="text-[9px] leading-snug text-slate-400">
+              Quintic round bloom & harmonic focus voice
+              {listening?.focusBuildupNorm !== undefined
+                ? ` (${Math.round(listening.focusBuildupNorm * 100)}% live)`
+                : ''}
             </p>
           </div>
         </div>
