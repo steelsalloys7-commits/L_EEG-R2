@@ -30,6 +30,7 @@ import {
 } from '../../shared/probeLeaseDsp';
 import {
   AudioSourceMode,
+  AudioEngineDiagnostics,
   AudioTelemetryEngine,
   AudioTelemetryFrame,
   AudioTelemetrySnapshot,
@@ -85,6 +86,7 @@ export interface AudioTelemetryController {
   filePlaying: boolean;
   webAudioOk: boolean;
   micOk: boolean;
+  getDiagnostics: () => AudioEngineDiagnostics | null;
   setTrimOffsetHz: (hz: number) => void;
   setPersonalization: (patch: Partial<ProbePersonalization>) => void;
   resetPersonalization: () => void;
@@ -1160,6 +1162,7 @@ export function useAudioTelemetry(): AudioTelemetryController {
     filePlaying,
     webAudioOk,
     micOk,
+    getDiagnostics: () => engineRef.current?.getDiagnostics() ?? null,
     setTrimOffsetHz,
     setPersonalization,
     resetPersonalization,

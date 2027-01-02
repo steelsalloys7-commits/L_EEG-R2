@@ -17,7 +17,7 @@ This repository maintains **two clearly separated tracks** side by side:
 - **WebGL Raymarch Viewport & Lattice II**: Four compiled GLSL shaders (`Hex Reflex Core`, `Mandelbulb 3D`, `Voronoi Lattice`, `Crystal Neural`) plus the interactive **Sub-Threshold Lattice II** loading, processing, and ambient overlay.
 - **10 HUD Subsystems**: `Tunnel`, `Audio`, `EEG / RGB`, `Unicritic`, `Codex`, `SPECT`, `Control`, `OFSM` (exact Three-OFSM model + client BFS verifier), `Ops` (3-Step Auto-Updater simulator + **Android Compatibility Matrix**), and `Assist` (cross-compatible local Assistant pipeline with auto-detected device profile, manual per-device overrides, `SpeechSynthesis` TTS, STT with text fallback, Local Menu AI, and User Approval Gate).
 - **Preset & Export Hub**: Built-in and custom `localStorage` presets with `.json`, `.csv`, and `.md` exports (including the native Android API 29–36 reconciliation summary).
-- **Live Web Audio Engine, 360° HRTF Orbit & Audio-Visual Lane Sync** (`Audio` tab + persistent audio bar): Background-optimized offline Web Audio stereo binaural/isochronic engine (`latencyHint: 'playback'`, anti-crackle master limiter + 2× soft-clip guard, `MediaSession` lock-screen controls, auto-resume) locked to the Express async SSE Wave-Round Probe (`server.ts`) with **Deliberate Focus** and **Overnight Sleep** modes, 4 listening profiles (with mono-safe speaker collapse), **360° HRTF antipodal orbital panning**, **quintic S-curve softened transitions**, 6 **Probe Personalization** sliders (`360° Spread`, `Orbit Speed`, `Complexity`, `Goal Diversion`, `Diversion Bias`, `Adaptation Rate`), fail-closed **DeviceLease** DSP calibration (`shared/probeLeaseDsp.ts`), zero-allocation **Audio-Visual Lane Sync** driving all 4 WebGL shaders + viewport orbital lane overlay + Sub-Threshold Lattice II, 2048-pt FFT oscilloscope, 7-band peak-hold meters, and `.csv`/`.json` export. See [Audio Engine & Wave-Round Probe Architecture](./docs/AUDIO_ENGINE_ARCHITECTURE.md).
+- **Web Audio Engine and Probe Orbit** (`Audio` tab + persistent audio bar): The synth uses Web Audio HRTF panners when available, with a stereo-panner fallback; file playback is not spatialized. The backend or local simulated probe supplies control targets, not a playback clock. Screen-off playback and audio/visual phase alignment are not guaranteed. See the [audit and limitations](./docs/AUDIO_ENGINE_ARCHITECTURE.md).
 
 ## Native Android Foundation (`:app`, P0–P1 + Assistant Contracts)
 
@@ -56,7 +56,7 @@ scripts/android_dev.sh install          # Install and launch offline debug APK v
 scripts/ble_permission_check.sh         # Verify API-appropriate BLE permissions on target device
 ```
 
-If `gradle/wrapper/gradle-wrapper.jar` is not yet generated locally, `gradlew` and `scripts/android_dev.sh` fall back to system `gradle` (provided automatically by GitHub Actions `gradle/actions/setup-gradle`). To generate the wrapper jar locally with Gradle 9.9.4 installed, run `gradle wrapper`.
+If `gradle/wrapper/gradle-wrapper.jar` is absent, `scripts/android_dev.sh` falls back to system `gradle`; `gradlew` itself requires the wrapper JAR. Use the configured Gradle version and Android plugin dependencies when building.
 
 ## GitHub Actions Workflows
 

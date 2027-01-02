@@ -114,7 +114,14 @@ val syncWebAssets = tasks.register<Sync>("syncWebAssets") {
     into(layout.projectDirectory.dir("src/main/assets/dist"))
 }
 
-tasks.named("preBuild") { dependsOn(syncWebAssets) }
+val verifyWebAssets = tasks.register<Exec>("verifyWebAssets") {
+    description = "Verifies the bundled Vite entry point and synchronized asset contents."
+    dependsOn(syncWebAssets)
+    workingDir = rootProject.projectDir
+    commandLine("node", "scripts/verify_android_assets.mjs")
+}
+
+tasks.named("preBuild") { dependsOn(verifyWebAssets) }
 
 dependencies {
     implementation(libs.kotlinx.coroutines.android)

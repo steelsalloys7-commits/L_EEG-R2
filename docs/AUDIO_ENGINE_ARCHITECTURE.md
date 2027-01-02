@@ -1,6 +1,37 @@
 # Audio Engine & Backend Wave-Round Probe Architecture
 
-This document describes the live offline-capable Web Audio stereo listening engine, the authoritative Express backend Wave-Round Probe daemon, anti-crackle headroom staging, and the optimizations that keep playback smooth in background tabs and overnight sleep sessions.
+This document describes the Web Audio engine and probe control path. Screen-off playback, physical HRTF output and audio/visual phase synchronization are **not verified or guaranteed**.
+
+## APK audit and open limitations
+
+| Finding | Evidence and status |
+| :--- | :--- |
+| APK playback | `src/services/audioTelemetryService.ts:317-366,730-886` creates Web Audio oscillators and connects them through the analyser, safety chain and monitor gain to `AudioContext.destination`. Synth uses HRTF `PannerNode`s when available (`:678-695`), otherwise `StereoPannerNode`; file input connects directly to the analyser (`:1081-1093`). The context is created on demand, not merely by opening the APK. No native spatial output renderer is present. |
+| Native capture is not playback | `app/src/main/java/com/steelsalloys/leeg/MainActivity.kt:123-124,417-475` attaches TTS and probe bridges to the HTTPS appassets WebView; mixed content and file/content access remain disabled. `service/ProbeCaptureService.kt:71-105,123-177` owns `AudioRecord` under a microphone foreground service. `ProbeFrameBridge.kt:16-42` and `ProbeJsBridge.kt:30-38,54-85` expose status and capture frames; `src/hooks/useAudioTelemetry.ts:313-371` consumes them as microphone telemetry, not playback. |
+| Backend availability | `MainActivity.kt:437-445,477-510` intercepts the appassets host and can return the HTML entry for extensionless paths. The hook fetches relative `/api/wave-probe/state` and opens relative SSE (`src/hooks/useAudioTelemetry.ts:495-529`); these therefore do not automatically reach the separate loopback server in the APK. Failed connections enter the local simulated probe (`:249-260`). This is a confirmed routing boundary, not proof of the reported device's failure. Mixed-content, origin and flavor restrictions have not been relaxed. |
+| Control versus audio clock | `server.ts:794-810,856-879,948-975` broadcasts timed control snapshots; `shared/probeLeaseDsp.ts:429-455` gates mixed blocks on lease/calibration. `shared/waveProbeContract.ts:564-607` maps degree targets to 3D points. `audioVisualSync.ts:181-210,253-293` instead advances a visual beat using render `dt` and synthesizes probe-only visual energy. `GlslViewport.tsx:137-180,210-215` and `SubThresholdLatticeCanvas.tsx:210-223` consume this visual drive. It is not a sample-position timeline or evidence of audible movement. |
+| Misleading defaults and activity | The orbit panel formerly displayed fallback coordinates as live data, and the analyser marked a suspended context active. The panel now reports unavailable coordinates and labels the probe/renderer; frame activity requires a running context. An active analyser is still not proof of audible output (monitor may be muted). |
+| Packaging and version | `app/build.gradle.kts:101-125` rebuilds and synchronizes Vite assets and now verifies their content and script entry before `preBuild`; installed APK version or stale assets remain possible device-specific causes, not established facts. Compare installed version and build identity before diagnosing. |
+| Remaining risks | No native screen-off playback service, authoritative playback timeline, bounded extrapolation or full generation-aware bridge exists. File spatialization, stale/out-of-order target protection, route changes, focus/TTS coexistence, and audible HRTF behavior require further work and device testing. A microphone foreground notification is not a playback service. |
+
+The current coordinate helper uses degrees, listener up +Y and forward -Z; panner positions are in metres. Renderer parameters glide independently from the visual geometry, so matching targets does not imply matching positions at a given output sample. The actual output route, hardware spatialization, and Bluetooth/USB latency are not exposed by this UI.
+
+### Verification and device follow-up
+
+`npm ci`, `npm run lint`, `npm run test:probe`, `npm run build:android-assets`, and `npm run verify` passed in the audit environment. The asset verifier passed for the synchronized bundle and rejected a modified copy. A desktop browser showed `uninitialized · none` before synth start and `running · HRTF` after start; this did not test audible output. `./gradlew :app:tasks --all` failed because the wrapper JAR was missing. System Gradle 9.9.3 could not resolve the uncached Android plugin 9.5.3 in offline mode, so the requested offline/lan/online unit, lint and debug APK tasks did not execute. No device was attached.
+
+All checks below are **pending physical-device testing**. Begin at a conservative volume, select headphones, confirm the monitor is unmuted, and record APK version/flavor, Android/WebView versions, route and displayed probe/renderer state.
+
+| Check | Procedure |
+| :--- | :--- |
+| Foreground orbit | With wired headphones, start synth, change orbit controls and compare audible direction with the displayed control state. Repeat speaker/mono mode. |
+| Screen off / resume | Start playback, turn screen off, listen for continuity, then unlock and check visual resynchronization; do not assume success from the notification. |
+| Start / stop | Stop, background and resume; verify no unintended restart, clicks or stale commands. |
+| TTS / focus | Trigger TTS and an external audio interruption; verify understandable speech and expected pause/duck/resume behavior. |
+| Capture coexistence | Explicitly grant microphone permission and start/stop native capture while playback is selected; check permission, status and contention. |
+| Routes | Repeat with wired, USB and Bluetooth changes, recording latency, fallback and interruption behavior. |
+
+Platform references: [Android local WebView content](https://developer.android.com/develop/ui/views/layout/webapps/load-local-content), [Android audio focus](https://developer.android.com/media/optimize/audio-focus), [Android background audio](https://developer.android.com/about/versions/17/changes/bg-audio), [Web Audio timing and panning](https://www.w3.org/TR/webaudio-1.1/), and [PannerNode channel behavior](https://developer.mozilla.org/en-US/docs/Web/API/PannerNode).
 
 ---
 
@@ -89,13 +120,7 @@ oscHarm  (sine, 1.5*c+0.25*b)  --> harmGain (<=0.18)--> shimmerPanner (2x halo) 
 
 ### Background / Screen-Off Playback (Android)
 
-The monitor gain feeds a `MediaStreamAudioDestinationNode` played by a hidden `<audio>` element (`srcObject`), so Chrome Android treats output as media playback and keeps it alive with the screen off. The Media Session handlers provide lock-screen controls. `ensureRunning()` resumes the `AudioContext` and replays the element; an unexpected element `pause` while the engine is active is auto-resumed. If the bridge cannot be created, output falls back to `ctx.destination`.
-
-### Cross-Device Tuning
-
-- Soft-clipper oversampling is `'none'` on devices reporting `hardwareConcurrency <= 4`, else `'2x'`.
-- `navigator.audioSession.type = 'playback'` (iOS Safari 16.4+) ignores the silent switch and permits background audio.
-- `devicechange` (headphone/Bluetooth route switches) triggers `ensureRunning()`.
+The monitor connects directly to `ctx.destination`. Media Session handlers do not guarantee that the WebView, audio context or local control timers continue when the app is backgrounded; there is no native playback service. Screen-off behavior is pending device validation.
 
 ### Headroom & Anti-Crackle Budget
 
@@ -172,11 +197,11 @@ User-selectable acoustic profiles (`WAVE_LISTENING_PROFILES`) adapt the same bac
 
 ## 5. Background Execution & Power Optimization
 
-1. **Decoupled Native Audio Thread**: Every SSE wave-round tick immediately schedules `AudioParam.setTargetAtTime(...)` straight onto the native Web Audio graph (`synthGlideSec`), even when the tab or screen is hidden.
+1. **Web Audio rendering**: Received SSE updates schedule `AudioParam.setTargetAtTime(...)` on the Web Audio graph. Delivery and local timers may be throttled or stopped in the background.
 2. **Visibility-Aware `rAF` Suspension**: `useAudioTelemetry` pauses the 60 FPS `AnalyserNode` sampling loop and canvas oscilloscope whenever `document.hidden === true`, freeing CPU/GPU overnight and resuming instantaneously on return.
 3. **Coalesced Background React Updates**: While hidden, incoming 250 ms SSE snapshots update `latestProbeSnapRef` and the audio engine directly without triggering React tree reconciliation. On `visibilitychange`, `focus`, or `pageshow`, React state flushes to the latest snapshot in one update.
 4. **Automatic Context Recovery**: Both `ctx.onstatechange` and `visibilitychange` / `focus` / `pageshow` invoke `ensureRunning()`, recovering automatically from `'suspended'` or mobile iOS/Android `'interrupted'` states whenever a source is active.
-5. **OS Media Session Integration**: Active `SYNTH` and `FILE` sessions publish `MediaMetadata` and wire `play`, `pause`, `stop`, and `nexttrack` (next wave round) handlers on `navigator.mediaSession`. This keeps mobile/desktop OS audio sessions prioritized during screen-off playback and enables headset / lock-screen control.
+5. **OS Media Session Integration**: Active `SYNTH` and `FILE` sessions publish `MediaMetadata` and register available handlers. This does not guarantee screen-off playback or audio focus.
 6. **Resilient SSE Reconnection**: `EventSource` cleans up stale timers before reconnecting, auto-retries after `2500 ms` on drop, and reconnects immediately on browser `online` or tab refocus events.
 7. **Race-Free Click-Free Teardown**: `stop()` detaches active synth references synchronously, ramps `synthFadeGain` to `0` over `~14 ms`, and disposes the detached node references after `65 ms`—preventing both audible stop clicks and collisions if the user restarts immediately.
 

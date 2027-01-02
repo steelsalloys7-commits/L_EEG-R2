@@ -32,6 +32,7 @@ import {
   MAX_AUDIO_HISTORY_SAMPLES,
 } from '../hooks/useAudioTelemetry';
 import { AudioTelemetryFrame } from '../services/audioTelemetryService';
+import { hasSpatialOrbitState } from '../services/audioVisualSync';
 import { HudCard } from './HudPrimitives';
 
 const BAND_COLORS = ['#FF0055', '#FF6B00', '#FFAA00', '#00FF9D', '#00F3FF', '#60A5FA', '#B829FF'];
@@ -188,10 +189,11 @@ export const AudioTelemetryPanel: React.FC<AudioTelemetryPanelProps> = ({ audio 
   };
 
   const statusLabel =
-    source === 'OFF' ? 'STANDBY' : frame.clipping ? 'CLIPPING' : `LIVE · ${source}`;
+    source === 'OFF' ? 'STANDBY' : !frame.active ? `INACTIVE · ${source}` : frame.clipping ? 'CLIPPING' : `LIVE · ${source}`;
   const statusColor =
-    source === 'OFF' ? '#94A3B8' : frame.clipping ? '#FF0055' : '#00FF9D';
+    source === 'OFF' || !frame.active ? '#94A3B8' : frame.clipping ? '#FF0055' : '#00FF9D';
   const listening = probeState?.target.listening ?? null;
+  const diagnostics = audio.getDiagnostics();
   const activeModeSpec = probeState ? getProbeModeSpec(probeState.probeMode) : WAVE_PROBE_MODES[0];
   const lockedCarrier = probeState ? probeState.target.carrierHz + trimOffsetHz : 0;
   const lockedLeftHz = listening ? listening.leftHz + trimOffsetHz : 0;
@@ -677,11 +679,14 @@ export const AudioTelemetryPanel: React.FC<AudioTelemetryPanelProps> = ({ audio 
 
         {/* Live 360° Binaural Orbital Field Radar */}
         {(() => {
-          const az = listening?.azimuthDeg ?? 0;
-          const el = listening?.elevationDeg ?? 0;
-          const sp = listening?.spread360Pct ?? (personalization.spatialSpreadPct ?? 68);
-          const rad = listening?.orbitRadiusM ?? 1.8;
-          const morph = listening?.transitionMorphPct ?? 100;
+          if (!listening || !hasSpatialOrbitState(listening)) {
+            return <div className="mb-3 text-[10px] text-amber-300">Spatial state unavailable ({probeStatus}). No orbit position to display.</div>;
+          }
+          const az = listening.azimuthDeg!;
+          const el = listening.elevationDeg!;
+          const sp = listening.spread360Pct!;
+          const rad = listening.orbitRadiusM!;
+          const morph = listening.transitionMorphPct!;
           const orbit = computeSpatialOrbitPositions(az, el, sp, rad);
           const scale = 36 / Math.max(1.2, rad * 1.15);
           const mapX = (x: number) => 56 + x * scale;
@@ -691,7 +696,7 @@ export const AudioTelemetryPanel: React.FC<AudioTelemetryPanelProps> = ({ audio 
               <svg
                 viewBox="0 0 112 96"
                 className="h-20 w-24 shrink-0"
-                aria-label="Live 360-degree binaural orbital field radar"
+                aria-label="Probe control-state orbital field radar"
               >
                 <circle cx="56" cy="48" r="36" fill="none" stroke="rgba(103,232,249,0.16)" strokeWidth="1" strokeDasharray="3 3" />
                 <circle cx="56" cy="48" r="22" fill="none" stroke="rgba(148,163,184,0.14)" strokeWidth="1" />
@@ -719,8 +724,11 @@ export const AudioTelemetryPanel: React.FC<AudioTelemetryPanelProps> = ({ audio 
               </svg>
               <div className="min-w-0 flex-1 space-y-1 font-mono-tech text-[10px]">
                 <div className="flex items-center justify-between gap-2">
-                  <span className="font-semibold text-slate-200">360° HRTF Orbit</span>
+                  <span className="font-semibold text-slate-200">Probe orbit · {probeStatus}</span>
                   <span className="text-cyan-200 tabular-nums">{sp.toFixed(0)}% spread</span>
+                </div>
+                <div className="text-[9px] text-slate-400">
+                  Web Audio: {diagnostics?.contextState ?? 'initializing'} · {diagnostics?.spatialRenderer ?? 'none'} · {frame.active ? 'source active' : 'source inactive'}
                 </div>
                 <div className="grid grid-cols-2 gap-x-2 gap-y-0.5 text-[9px] text-slate-400 tabular-nums">
                   <span>Azimuth: <strong className="text-slate-200">{az.toFixed(0)}°</strong></span>

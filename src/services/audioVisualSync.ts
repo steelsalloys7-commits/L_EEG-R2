@@ -11,6 +11,7 @@
 
 import {
   computeSpatialOrbitPositions,
+  type WaveProbeListeningParams,
   type WaveProbeSnapshot,
 } from '../../shared/waveProbeContract';
 import type { AudioTelemetryFrame } from './audioTelemetryService';
@@ -34,6 +35,12 @@ export const DEFAULT_AV_SYNC_PREFS: AudioVisualSyncPrefs = {
   onsetPulseEnabled: true,
   laneOverlayEnabled: true,
 };
+
+export function hasSpatialOrbitState(listening: WaveProbeListeningParams | null | undefined): boolean {
+  return Boolean(listening && Number.isFinite(listening.azimuthDeg) &&
+    Number.isFinite(listening.elevationDeg) && Number.isFinite(listening.spread360Pct) &&
+    Number.isFinite(listening.orbitRadiusM) && Number.isFinite(listening.transitionMorphPct));
+}
 
 export function sanitizeAvSyncPrefs(
   patch: Partial<AudioVisualSyncPrefs> | null | undefined,
