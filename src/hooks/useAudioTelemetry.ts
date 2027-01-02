@@ -1,5 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { buildLocalProbeSnapshot } from '../services/localWaveProbe';
+import {
+  applyLocalProbeAction,
+  buildLocalProbeSnapshot,
+  createLocalProbeState,
+  tickLocalProbe,
+  type LocalProbeState,
+} from '../services/localWaveProbe';
 import {
   clampTrimOffsetHz,
   DEFAULT_PROBE_PERSONALIZATION,
@@ -49,7 +55,8 @@ export const MAX_AUDIO_HISTORY_SAMPLES = 180;
 const PERSONALIZATION_STORAGE_KEY = 'sy4-probe-personalization-v1';
 const AV_SYNC_STORAGE_KEY = 'sy4-av-sync-v1';
 
-export type ProbeConnectionStatus = 'CONNECTING' | 'LIVE' | 'OFFLINE';
+/** LOCAL = backend unreachable; the in-browser probe engine is driving the synth. */
+export type ProbeConnectionStatus = 'CONNECTING' | 'LIVE' | 'LOCAL' | 'OFFLINE';
 
 type FrameListener = (frame: AudioTelemetryFrame) => void;
 type VisualDriveListener = (drive: AudioVisualDrive) => void;
@@ -204,6 +211,64 @@ export function useAudioTelemetry(): AudioTelemetryController {
   monitorEnabledRef.current = monitorEnabled;
   monitorGainRef.current = monitorGain;
   avSyncPrefsRef.current = avSyncPrefs;
+
+  const localProbeRef = useRef<LocalProbeState | null>(null);
+  const localTimerRef = useRef<number | null>(null);
+
+  const publishLocalProbe = useCallback(() => {
+    const current = localProbeRef.current;
+    if (!current) return null;
+    const now = Date.now();
+    const next = tickLocalProbe(current, now);
+    localProbeRef.current = next;
+    const snap = buildLocalProbeSnapshot(next, now);
+    const cal = evaluateTwoPhaseCalibration(syncCalibrationRef.current, now);
+    syncCalibrationRef.current = cal;
+    latestProbeSnapRef.current = snap;
+    lastFrameAtMsRef.current = now;
+    if (sourceRef.current === 'SYNTH' && engineRef.current) {
+      engineRef.current.applyProbeTarget({
+        target: snap.target,
+        trimOffsetHz: trimRef.current,
+        monitorEnabled: monitorEnabledRef.current,
+        monitorGain: monitorGainRef.current,
+        probeMode: snap.probeMode,
+        syncCalibration: cal,
+      });
+    }
+    setProbeState(snap);
+    setSyncCalibration(cal);
+    setProbeStatus('LOCAL');
+    setContinuityState('LOCKED');
+    setProbeError('Backend wave probe offline — running on the local probe engine.');
+    return snap;
+  }, []);
+
+  const enterLocalProbe = useCallback(() => {
+    if (!localProbeRef.current) {
+      const last = latestProbeSnapRef.current;
+      localProbeRef.current = createLocalProbeState(Date.now(), {
+        probeMode: last?.probeMode,
+        listeningProfile: last?.listeningProfile,
+        personalization: personalizationRef.current,
+        autonomousSync: last?.autonomousSync,
+      });
+    }
+    if (localTimerRef.current === null) {
+      localTimerRef.current = window.setInterval(publishLocalProbe, 250);
+    }
+    return publishLocalProbe();
+  }, [publishLocalProbe]);
+
+  const exitLocalProbe = useCallback(() => {
+    localProbeRef.current = null;
+    if (localTimerRef.current !== null) {
+      window.clearInterval(localTimerRef.current);
+      localTimerRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => exitLocalProbe, [exitLocalProbe]);
 
   const setTrimOffsetHz = useCallback((hz: number) => {
     setTrimOffsetHzState(clampTrimOffsetHz(hz));
@@ -382,6 +447,7 @@ export function useAudioTelemetry(): AudioTelemetryController {
         setContinuityState(snap.continuityState);
       }
 
+      exitLocalProbe();
       latestProbeSnapRef.current = snap;
       connected = true;
 
@@ -427,7 +493,7 @@ export function useAudioTelemetry(): AudioTelemetryController {
       }
       es?.close();
       es = null;
-      setProbeStatus((prev) => (prev === 'LIVE' ? 'LIVE' : 'CONNECTING'));
+      setProbeStatus((prev) => (prev === 'LIVE' || prev === 'LOCAL' ? prev : 'CONNECTING'));
 
       fetch('/api/wave-probe/state', { cache: 'no-store' })
         .then(async (res) => {
@@ -438,9 +504,7 @@ export function useAudioTelemetry(): AudioTelemetryController {
         .catch(() => {
           if (!disposed) {
             connected = false;
-            setProbeStatus('OFFLINE');
-            setContinuityState((prev) => (prev === 'REVOKED' ? 'REVOKED' : 'HOLDING'));
-            setProbeError('Backend wave probe unreachable (/api/wave-probe/state).');
+            enterLocalProbe();
           }
         });
 
@@ -457,9 +521,7 @@ export function useAudioTelemetry(): AudioTelemetryController {
         es.onerror = () => {
           if (disposed) return;
           connected = false;
-          setProbeStatus('OFFLINE');
-          setContinuityState((prev) => (prev === 'REVOKED' ? 'REVOKED' : 'HOLDING'));
-          setProbeError('Backend wave probe SSE stream disconnected — retrying…');
+          enterLocalProbe();
           es?.close();
           es = null;
           if (reconnectTimer !== null) window.clearTimeout(reconnectTimer);
@@ -524,7 +586,7 @@ export function useAudioTelemetry(): AudioTelemetryController {
       window.removeEventListener('pageshow', handleVisibilityOrFocus);
       window.removeEventListener('online', handleOnline);
     };
-  }, []);
+  }, [enterLocalProbe, exitLocalProbe]);
 
   // Re-apply bounded micro-trim & monitor settings immediately when user adjusts them
   // (strictly gated on active non-revoked lease so revoked sessions cannot resume audio)
@@ -699,13 +761,9 @@ export function useAudioTelemetry(): AudioTelemetryController {
         setProbeError(null);
       } catch {
         // Backend unreachable: run the synth locally from the shared preset contract.
-        setProbeStatus('OFFLINE');
-        setContinuityState('HOLDING');
-        setProbeError('Backend wave probe offline — Synth running on local presets.');
-        activeSnap = buildLocalProbeSnapshot(
-          probeState?.probeMode ?? 'DELIBERATE',
-          probeState?.listeningProfile,
-        );
+        const localSnap = enterLocalProbe();
+        if (!localSnap) return;
+        activeSnap = localSnap;
       }
     }
 
@@ -746,9 +804,18 @@ export function useAudioTelemetry(): AudioTelemetryController {
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Unable to start backend-locked Synth.');
     }
-  }, [probeState, trimOffsetHz, monitorEnabled, monitorGain]);
+  }, [probeState, trimOffsetHz, monitorEnabled, monitorGain, enterLocalProbe]);
 
   const postProbeCycle = useCallback(async (body: Record<string, unknown>) => {
+    if (localProbeRef.current) {
+      try {
+        localProbeRef.current = applyLocalProbeAction(localProbeRef.current, body, Date.now());
+        publishLocalProbe();
+      } catch (err) {
+        setProbeError(err instanceof Error ? err.message : 'Local probe action failed.');
+      }
+      return;
+    }
     setProbeError(null);
     try {
       const res = await fetch('/api/wave-probe/cycle', {
@@ -788,7 +855,7 @@ export function useAudioTelemetry(): AudioTelemetryController {
       const message = err instanceof Error ? err.message : 'Wave probe request failed.';
       setProbeError(message);
     }
-  }, []);
+  }, [publishLocalProbe]);
 
   const syncPersonalizationDebounced = useCallback(
     (next: ProbePersonalization) => {

@@ -156,7 +156,7 @@ export const AudioControlBar: React.FC<AudioControlBarProps> = ({
 
         <button
           type="button"
-          disabled={audio.probeStatus !== 'LIVE'}
+          disabled={audio.probeStatus !== 'LIVE' && audio.probeStatus !== 'LOCAL'}
           onClick={() => void audio.advanceProbeRound()}
           title="Advance backend wave-round combination"
           className="flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border border-slate-400/22 bg-[#0C1322] px-2 py-1 text-[10px] font-semibold text-slate-200 hover:border-cyan-300/45 hover:text-cyan-200 disabled:opacity-40 cursor-pointer"
@@ -167,7 +167,7 @@ export const AudioControlBar: React.FC<AudioControlBarProps> = ({
 
         <button
           type="button"
-          disabled={audio.probeStatus !== 'LIVE'}
+          disabled={audio.probeStatus !== 'LIVE' && audio.probeStatus !== 'LOCAL'}
           onClick={() =>
             void audio.setProbeMode(probe?.probeMode === 'SLEEP' ? 'DELIBERATE' : 'SLEEP')
           }
@@ -311,7 +311,9 @@ export const AudioControlBar: React.FC<AudioControlBarProps> = ({
           {probe ? (
             <>
               <span className={audio.probeStatus === 'LIVE' ? 'text-[#00FF9D]' : 'text-[#FFAA00]'}>
-                {audio.probeStatus === 'LIVE' ? (probe.running ? 'PROBE LIVE' : 'PROBE PAUSED') : audio.probeStatus}
+                {audio.probeStatus === 'LIVE' || audio.probeStatus === 'LOCAL'
+                  ? `${audio.probeStatus === 'LOCAL' ? 'PROBE LOCAL' : 'PROBE LIVE'}${probe.running ? '' : ' · PAUSED'}`
+                  : audio.probeStatus}
               </span>
               {' · '}
               <span
