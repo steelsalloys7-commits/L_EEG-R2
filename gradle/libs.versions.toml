@@ -1,7 +1,13 @@
 [versions]
+<<<<<<< HEAD
 agp = "9.5.3"
 kotlin = "2.0.21"
 coroutines = "1.9.0"
+=======
+agp = "8.9.1"
+kotlin = "2.5.0"
+coroutines = "1.11.0"
+>>>>>>> origin/dependabot/gradle/kotlin-a0c12630a8
 junit = "4.13.2"
 
 [libraries]
