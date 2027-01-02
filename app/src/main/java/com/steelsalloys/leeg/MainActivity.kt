@@ -31,6 +31,7 @@ import com.steelsalloys.leeg.assistant.TtsBridge
 import com.steelsalloys.leeg.assistant.TtsController
 import com.steelsalloys.leeg.service.ProbeBridgeSnapshot
 import com.steelsalloys.leeg.service.ProbeCaptureService
+import com.steelsalloys.leeg.service.ProbeDspEngine
 import com.steelsalloys.leeg.service.ProbeFrameBridge
 import com.steelsalloys.leeg.service.ProbeJsBridge
 import com.steelsalloys.leeg.service.ProbeServiceState
@@ -64,6 +65,7 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        ProbeDspEngine.warmUp()
 
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
