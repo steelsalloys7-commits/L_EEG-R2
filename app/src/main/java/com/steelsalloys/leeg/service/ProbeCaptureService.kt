@@ -131,25 +131,8 @@ class ProbeCaptureService : Service() {
         }
 
         val bufferBytes = max(minBufBytes * 2, FFT_SIZE * 2)
-        val recorder = try {
-            AudioRecord(
-                MediaRecorder.AudioSource.MIC,
-                SAMPLE_RATE_HZ,
-                AudioFormat.CHANNEL_IN_MONO,
-                AudioFormat.ENCODING_PCM_16BIT,
-                bufferBytes,
-            )
-        } catch (err: Exception) {
-            failClosed("AudioRecord init failed (${err.javaClass.simpleName})", err.message ?: "INIT_EXCEPTION")
-            return
-        }
-
-        if (recorder.state != AudioRecord.STATE_INITIALIZED) {
-            try {
-                recorder.release()
-            } catch (_: Exception) {
-                // Ignore release error on uninitialized instance
-            }
+        val recorder = createRecorder(bufferBytes)
+        if (recorder == null) {
             failClosed("AudioRecord failed to initialize", "STATE_UNINITIALIZED")
             return
         }
@@ -205,6 +188,39 @@ class ProbeCaptureService : Service() {
                 failClosed("Probe DSP loop stopped (${err.javaClass.simpleName})", err.message ?: "DSP_ERROR")
             }
         }
+    }
+
+    /**
+     * Prefers UNPROCESSED (no AGC / noise suppression, flat response for spectral analysis) and
+     * falls back to MIC on hardware that does not support it.
+     */
+    @SuppressLint("MissingPermission")
+    private fun createRecorder(bufferBytes: Int): AudioRecord? {
+        val sources = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            intArrayOf(MediaRecorder.AudioSource.UNPROCESSED, MediaRecorder.AudioSource.MIC)
+        } else {
+            intArrayOf(MediaRecorder.AudioSource.MIC)
+        }
+        for (source in sources) {
+            val candidate = try {
+                AudioRecord(
+                    source,
+                    SAMPLE_RATE_HZ,
+                    AudioFormat.CHANNEL_IN_MONO,
+                    AudioFormat.ENCODING_PCM_16BIT,
+                    bufferBytes,
+                )
+            } catch (_: Exception) {
+                null
+            } ?: continue
+            if (candidate.state == AudioRecord.STATE_INITIALIZED) return candidate
+            try {
+                candidate.release()
+            } catch (_: Exception) {
+                // Ignore release error on uninitialized instance
+            }
+        }
+        return null
     }
 
     private fun maybeMirrorToLoopback(frameJson: String) {
