@@ -222,14 +222,20 @@ export const AudioTelemetryPanel: React.FC<AudioTelemetryPanelProps> = ({ audio 
                   ? probeState?.running
                     ? '#00FF9D'
                     : '#FFAA00'
-                  : '#FF0055',
+                  : probeStatus === 'LOCAL'
+                    ? '#00E5FF'
+                    : '#FF0055',
             }}
           >
             {probeStatus === 'LIVE'
               ? probeState?.running
                 ? 'SSE LIVE'
                 : 'PAUSED'
-              : probeStatus}
+              : probeStatus === 'LOCAL'
+                ? probeState?.running
+                  ? 'LOCAL ENGINE'
+                  : 'PAUSED'
+                : probeStatus}
           </span>
         </div>
 
