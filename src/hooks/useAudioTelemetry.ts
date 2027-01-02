@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { buildLocalProbeSnapshot } from '../services/localWaveProbe';
 import {
   clampTrimOffsetHz,
   DEFAULT_PROBE_PERSONALIZATION,
@@ -697,10 +698,14 @@ export function useAudioTelemetry(): AudioTelemetryController {
         setProbeStatus('LIVE');
         setProbeError(null);
       } catch {
+        // Backend unreachable: run the synth locally from the shared preset contract.
         setProbeStatus('OFFLINE');
         setContinuityState('HOLDING');
-        setErrorMsg('Cannot start locked Synth: backend wave probe (/api/wave-probe/state) is offline.');
-        return;
+        setProbeError('Backend wave probe offline — Synth running on local presets.');
+        activeSnap = buildLocalProbeSnapshot(
+          probeState?.probeMode ?? 'DELIBERATE',
+          probeState?.listeningProfile,
+        );
       }
     }
 
