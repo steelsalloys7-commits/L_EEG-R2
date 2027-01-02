@@ -26,3 +26,5 @@ node_modules/
 dist/
 app/build/
 ci-logs/
+app/src/main/assets/dist/
+app/src/main/assets/www/

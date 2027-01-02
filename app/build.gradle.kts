@@ -103,6 +103,24 @@ android {
     }
 }
 
+val buildWebAssets = tasks.register<Exec>("buildWebAssets") {
+    description = "Builds the Vite bundle with relative asset paths for the WebView shell."
+    workingDir = rootProject.projectDir
+    environment("VITE_BASE_PATH", "./")
+    val isWindows = org.gradle.internal.os.OperatingSystem.current().isWindows
+    commandLine(if (isWindows) listOf("cmd", "/c", "npm", "run", "build") else listOf("npm", "run", "build"))
+}
+
+// Sync (not Copy) so stale hashed bundles from earlier builds never ship in the APK.
+val syncWebAssets = tasks.register<Sync>("syncWebAssets") {
+    description = "Copies the Vite dist/ output into src/main/assets/dist (git-ignored)."
+    dependsOn(buildWebAssets)
+    from(rootProject.layout.projectDirectory.dir("dist"))
+    into(layout.projectDirectory.dir("src/main/assets/dist"))
+}
+
+tasks.named("preBuild") { dependsOn(syncWebAssets) }
+
 dependencies {
     implementation(libs.kotlinx.coroutines.android)
     testImplementation(libs.junit)
