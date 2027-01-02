@@ -1,6 +1,7 @@
 package com.steelsalloys.leeg
 
 import com.steelsalloys.leeg.service.ProbeDspAnalyzer
+import com.steelsalloys.leeg.service.ProbeDspEngine
 import com.steelsalloys.leeg.service.ProbeFrameBridge
 import com.steelsalloys.leeg.service.ProbeServiceState
 import org.junit.Assert.assertEquals
@@ -89,6 +90,15 @@ class ProbeDspAndBridgeTest {
         val clipped = analyzer.analyzePcm16(clippedPcm)
         assertTrue(clipped.active)
         assertTrue(clipped.clipping)
+    }
+
+    @Test
+    fun engineWarmsUpLocallyWithoutCapture() {
+        ProbeFrameBridge.resetSession()
+        ProbeDspEngine.warmUp()
+        assertTrue(ProbeDspEngine.isWarm)
+        assertFalse(ProbeFrameBridge.isRunning())
+        assertEquals(ProbeDspEngine.READY_STATUS, ProbeFrameBridge.snapshot().statusMessage)
     }
 
     @Test

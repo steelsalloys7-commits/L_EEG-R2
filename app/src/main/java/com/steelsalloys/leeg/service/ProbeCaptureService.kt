@@ -42,7 +42,7 @@ import kotlin.math.max
  */
 class ProbeCaptureService : Service() {
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-    private val dspAnalyzer = ProbeDspAnalyzer(SAMPLE_RATE_HZ, FFT_SIZE)
+    private val dspAnalyzer get() = ProbeDspEngine.analyzer
     private val loopbackClient = OdmLoopbackClient(
         baseUrl = BuildConfig.ODM_BASE_URL,
         connectTimeoutMs = LOOPBACK_TIMEOUT_MS,
