@@ -74,7 +74,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Validate Android CI shell scripts
         run: |
@@ -83,7 +83,7 @@ jobs:
             bash -n "$script"
           done
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: "22"
           cache: npm
@@ -91,16 +91,16 @@ jobs:
       - name: Install web dependencies
         run: npm ci --no-audit --no-fund
 
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: "17"
 
-      - uses: android-actions/setup-android@v3
+      - uses: android-actions/setup-android@v4
         with:
           packages: "platform-tools build-tools;36.0.0 platforms;android-36"
 
-      - uses: gradle/actions/setup-gradle@v4
+      - uses: gradle/actions/setup-gradle@v6
         with:
           gradle-version: "8.11.1"
           cache-read-only: ${{ github.ref != 'refs/heads/main' }}
@@ -113,7 +113,7 @@ jobs:
 
       - name: Upload unit test & lint reports
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: android-reports
           if-no-files-found: ignore
@@ -129,9 +129,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: "22"
           cache: npm
@@ -139,16 +139,16 @@ jobs:
       - name: Install web dependencies
         run: npm ci --no-audit --no-fund
 
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: "17"
 
-      - uses: android-actions/setup-android@v3
+      - uses: android-actions/setup-android@v4
         with:
           packages: "platform-tools build-tools;36.0.0 platforms;android-36"
 
-      - uses: gradle/actions/setup-gradle@v4
+      - uses: gradle/actions/setup-gradle@v6
         with:
           gradle-version: "8.11.1"
           cache-read-only: ${{ github.ref != 'refs/heads/main' }}
@@ -175,7 +175,7 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload debug APK artifact(s)
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: debug-apks
           if-no-files-found: error
@@ -185,7 +185,7 @@ jobs:
 
       - name: Upload offline debug APK for emulator matrix
         if: env.TARGET_FLAVOR == 'all' || env.TARGET_FLAVOR == 'offline'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: offline-debug-apk
           if-no-files-found: error
@@ -200,7 +200,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Pre-flight release signing configuration check
         env:
@@ -235,7 +235,7 @@ jobs:
             exit 1
           fi
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: "22"
           cache: npm
@@ -243,16 +243,16 @@ jobs:
       - name: Install web dependencies
         run: npm ci --no-audit --no-fund
 
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: "17"
 
-      - uses: android-actions/setup-android@v3
+      - uses: android-actions/setup-android@v4
         with:
           packages: "platform-tools build-tools;36.0.0 platforms;android-36"
 
-      - uses: gradle/actions/setup-gradle@v4
+      - uses: gradle/actions/setup-gradle@v6
         with:
           gradle-version: "8.11.1"
           cache-read-only: ${{ github.ref != 'refs/heads/main' }}
@@ -287,7 +287,7 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload release APK artifact(s)
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: release-apks
           if-no-files-found: error
@@ -312,9 +312,9 @@ jobs:
       ANDROID_EMULATOR_HOME: /home/runner/.android
       ANDROID_AVD_HOME: /home/runner/.android/avd
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: offline-debug-apk
           path: app/build/outputs/apk/offline/debug
@@ -359,7 +359,7 @@ jobs:
           adb shell pm list packages > ci-logs/packages-api-${{ matrix.api-level }}.txt 2>&1 || true
           adb shell dumpsys meminfo > ci-logs/meminfo-api-${{ matrix.api-level }}.txt 2>&1 || true
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: failure()
         with:
           name: emulator-logs-api-${{ matrix.api-level }}
