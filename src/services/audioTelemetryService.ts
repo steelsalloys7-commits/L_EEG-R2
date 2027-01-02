@@ -36,6 +36,14 @@ import {
 
 export type AudioSourceMode = 'OFF' | 'SYNTH' | 'MIC' | 'FILE';
 
+export function isAudioSourceActive(
+  mode: AudioSourceMode,
+  contextState: AudioContextState,
+  filePlaying: boolean
+): boolean {
+  return mode !== 'OFF' && contextState === 'running' && (mode !== 'FILE' || filePlaying);
+}
+
 export interface AudioBandMetric {
   label: string;
   hzRange: string;
@@ -151,6 +159,7 @@ export interface AudioEngineDiagnostics {
   baseLatencyMs: number | null;
   outputLatencyMs: number | null;
   mode: AudioSourceMode;
+  spatialRenderer: 'HRTF' | 'stereo-panner' | 'none';
   boundClamped?: boolean;
   convergenceErrorHz?: number;
   continuityState?: ProbeContinuityState;
@@ -1248,7 +1257,7 @@ export function createAudioTelemetryEngine(fftSize = 2048): AudioTelemetryEngine
 
     return {
       source: mode,
-      active: mode !== 'FILE' ? true : Boolean(audioEl && !audioEl.paused),
+      active: isAudioSourceActive(mode, ctx.state, Boolean(audioEl && !audioEl.paused)),
       sampleRate,
       fftSize: analyser.fftSize,
       rmsDb,
@@ -1287,6 +1296,10 @@ export function createAudioTelemetryEngine(fftSize = 2048): AudioTelemetryEngine
           ? Number((((ctx as AudioContext & { outputLatency?: number }).outputLatency ?? 0) * 1000).toFixed(2))
           : null,
       mode,
+      spatialRenderer: mode === 'SYNTH' && leftPanner && rightPanner
+        ? ('panningModel' in leftPanner && leftPanner.panningModel === 'HRTF' &&
+          'panningModel' in rightPanner && rightPanner.panningModel === 'HRTF' ? 'HRTF' : 'stereo-panner')
+        : 'none',
       boundClamped: lastBoundClamped,
       convergenceErrorHz: lastConvergenceErrorHz,
       continuityState: lastContinuityState,

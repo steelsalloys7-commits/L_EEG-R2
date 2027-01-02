@@ -33,6 +33,7 @@ import {
   sanitizeAvSyncPrefs,
   stepAudioVisualDrive,
 } from '../src/services/audioVisualSync.ts';
+import { isAudioSourceActive } from '../src/services/audioTelemetryService.ts';
 
 function fillTone(buf, sampleRate, freqHz, amp = 0.4) {
   for (let i = 0; i < buf.length; i += 1) {
@@ -57,6 +58,16 @@ const SAMPLE_RATE = 256;
 const BLOCK = 256;
 const WINDOW_LEN = 256;
 const RAMP = 32;
+
+{
+  assert.equal(isAudioSourceActive('SYNTH', 'running', false), true);
+  assert.equal(isAudioSourceActive('SYNTH', 'suspended', false), false);
+  assert.equal(isAudioSourceActive('MIC', 'closed', false), false);
+  assert.equal(isAudioSourceActive('FILE', 'running', false), false);
+  assert.equal(isAudioSourceActive('FILE', 'running', true), true);
+  assert.equal(isAudioSourceActive('OFF', 'running', true), false);
+  console.log('[PASS] Audio source activity follows context and file playback state');
+}
 
 // 1. Mismatch test: wrong deviceId or sessionEpoch - 1 -> zeroed output + LEASE_EPOCH_MISMATCH
 {
