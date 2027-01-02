@@ -32,6 +32,7 @@ import {
   MAX_AUDIO_HISTORY_SAMPLES,
 } from '../hooks/useAudioTelemetry';
 import { AudioTelemetryFrame } from '../services/audioTelemetryService';
+import { hasSpatialOrbitState } from '../services/audioVisualSync';
 import { HudCard } from './HudPrimitives';
 
 const BAND_COLORS = ['#FF0055', '#FF6B00', '#FFAA00', '#00FF9D', '#00F3FF', '#60A5FA', '#B829FF'];
@@ -678,9 +679,7 @@ export const AudioTelemetryPanel: React.FC<AudioTelemetryPanelProps> = ({ audio 
 
         {/* Live 360° Binaural Orbital Field Radar */}
         {(() => {
-          if (!listening || !Number.isFinite(listening.azimuthDeg) ||
-              !Number.isFinite(listening.elevationDeg) || !Number.isFinite(listening.spread360Pct) ||
-              !Number.isFinite(listening.orbitRadiusM) || !Number.isFinite(listening.transitionMorphPct)) {
+          if (!listening || !hasSpatialOrbitState(listening)) {
             return <div className="mb-3 text-[10px] text-amber-300">Spatial state unavailable ({probeStatus}). No orbit position to display.</div>;
           }
           const az = listening.azimuthDeg!;

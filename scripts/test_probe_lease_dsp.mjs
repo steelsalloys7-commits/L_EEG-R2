@@ -1,4 +1,8 @@
 import assert from 'node:assert/strict';
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { spawnSync } from 'node:child_process';
 import {
   advanceWindowCursor,
   calibratePinkGain,
@@ -30,6 +34,7 @@ import {
   createAudioVisualInternalState,
   createEmptyAudioVisualDrive,
   DEFAULT_AV_SYNC_PREFS,
+  hasSpatialOrbitState,
   sanitizeAvSyncPrefs,
   stepAudioVisualDrive,
 } from '../src/services/audioVisualSync.ts';
@@ -67,6 +72,40 @@ const RAMP = 32;
   assert.equal(isAudioSourceActive('FILE', 'running', true), true);
   assert.equal(isAudioSourceActive('OFF', 'running', true), false);
   console.log('[PASS] Audio source activity follows context and file playback state');
+}
+
+{
+  const stationary = { azimuthDeg: 0, elevationDeg: 0, spread360Pct: 68, orbitRadiusM: 1.8, transitionMorphPct: 100 };
+  assert.equal(hasSpatialOrbitState(null), false);
+  assert.equal(hasSpatialOrbitState({}), false);
+  assert.equal(hasSpatialOrbitState({ ...stationary, azimuthDeg: NaN }), false);
+  assert.equal(hasSpatialOrbitState(stationary), true);
+  assert.equal(hasSpatialOrbitState({ ...stationary, azimuthDeg: 359 }), true);
+  console.log('[PASS] Missing spatial state is distinct from valid stationary or moving targets');
+}
+
+{
+  const tmp = mkdtempSync(join(tmpdir(), 'android-assets-test-'));
+  try {
+    const source = join(tmp, 'source');
+    const target = join(tmp, 'target');
+    for (const dir of [source, target]) {
+      mkdirSync(join(dir, 'assets'), { recursive: true });
+      writeFileSync(join(dir, 'index.html'), '<script type="module" src="./assets/app.js"></script><link rel="stylesheet" href="./assets/app.css">');
+      writeFileSync(join(dir, 'assets/app.js'), 'export {};');
+      writeFileSync(join(dir, 'assets/app.css'), 'body {}');
+    }
+    const verify = () => spawnSync(process.execPath, ['scripts/verify_android_assets.mjs', source, target]);
+    assert.equal(verify().status, 0);
+    writeFileSync(join(target, 'assets/app.js'), 'stale');
+    assert.notEqual(verify().status, 0);
+    for (const dir of [source, target]) rmSync(join(dir, 'assets/app.css'));
+    writeFileSync(join(target, 'assets/app.js'), 'export {};');
+    assert.notEqual(verify().status, 0);
+    console.log('[PASS] Android assets reject stale files and missing referenced styles');
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
 }
 
 // 1. Mismatch test: wrong deviceId or sessionEpoch - 1 -> zeroed output + LEASE_EPOCH_MISMATCH

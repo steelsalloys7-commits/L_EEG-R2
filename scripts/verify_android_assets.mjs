@@ -27,11 +27,12 @@ for (const file of sourceFiles) {
 const html = readFileSync(join(target, 'index.html'), 'utf8');
 const scripts = [...html.matchAll(/<script\b[^>]*\bsrc=["']([^"']+)["']/gi)];
 if (!scripts.length) throw new Error('Android index.html has no script entry point');
-for (const [, url] of scripts) {
-  if (!url.startsWith('./')) throw new Error(`Non-relative script entry: ${url}`);
+const styles = [...html.matchAll(/<link\b(?=[^>]*\brel=["']stylesheet["'])[^>]*\bhref=["']([^"']+)["']/gi)];
+for (const [, url] of [...scripts, ...styles]) {
+  if (!url.startsWith('./')) throw new Error(`Non-relative asset entry: ${url}`);
   const path = resolve(target, url);
   if (!path.startsWith(target + sep) || !targetFiles.includes(relative(target, path))) {
-    throw new Error(`Missing or invalid script entry: ${url}`);
+    throw new Error(`Missing or invalid asset entry: ${url}`);
   }
 }
-console.log('[android-assets] Verified Vite entry point and synchronized asset contents');
+console.log('[android-assets] Verified Vite entry points and synchronized asset contents');
