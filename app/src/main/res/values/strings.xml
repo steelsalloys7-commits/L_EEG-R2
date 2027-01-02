@@ -1,4 +1,53 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">L_EEG-R2 (P1 Foundation)</string>
+    <string name="app_name">L_EEG-R2</string>
+    <string name="probe_start">Start Probe</string>
+    <string name="probe_stop">Stop</string>
+    <string name="probe_busy">…</string>
+    <string name="probe_idle">Probe idle</string>
+    <string name="loopback_off">Loopback: Off</string>
+    <string name="loopback_on">Loopback: On</string>
+
+    <string name="tab_probe">Probe</string>
+    <string name="tab_bands">Bands</string>
+    <string name="tab_shield">Shield</string>
+    <string name="tab_assist">Assist</string>
+
+    <string name="section_waveform">TIME-DOMAIN WAVEFORM (128 PTS)</string>
+    <string name="section_spectrum">LOG SPECTRUM ANALYZER (24 HZ – 16 KHZ)</string>
+    <string name="section_metrics">LIVE DSP TELEMETRY</string>
+    <string name="metric_rms">RMS LEVEL</string>
+    <string name="metric_peak">PEAK LEVEL</string>
+    <string name="metric_dominant">DOMINANT FREQ</string>
+    <string name="metric_centroid">SPECTRAL CENTROID</string>
+    <string name="metric_dash">--</string>
+    <string name="metric_zcr_default">ZCR: 0.0% · CLIP: OK · 44.1 kHz / 2048 FFT</string>
+
+    <string name="section_seven_bands">7-BAND RADIX-2 FFT METER</string>
+    <string name="section_pressure">EEG BAND &amp; PRESSURE CHECKS</string>
+    <string name="pressure_hint_prompt">Hint symbol (e.g. 1++ or Retro 7 Hunt)</string>
+    <string name="pressure_check_btn">Check Hint</string>
+    <string name="pressure_clamp_btn">Clamp Sample Bands</string>
+    <string name="pressure_default_out">Enter a symbolic pressure hint or run deterministic EEG band clamping.</string>
+
+    <string name="section_shield_gate">TRIPARTITE AUTHORITY GATE (Ω &gt; Δ &gt; ◈)</string>
+    <string name="shield_omega">Ω Moral Standard Valid</string>
+    <string name="shield_delta">Δ Semantic Integrity Valid</string>
+    <string name="shield_diamond">◈ Institutional Audit Valid</string>
+    <string name="shield_human">4th Human Check Approved</string>
+    <string name="shield_veto">Static Veto Active (Fail-Closed)</string>
+    <string name="shield_run_btn">Evaluate Dual Security</string>
+    <string name="shield_default_out">Tap Evaluate to run 4-phase intercycle &amp; lowstack policy check.</string>
+
+    <string name="section_assist">OFFLINE NATIVE ASSISTANT &amp; TTS</string>
+    <string name="assist_input_hint">Ask local assistant or enter command…</string>
+    <string name="assist_send">Send</string>
+    <string name="assist_quick_status">Status</string>
+    <string name="assist_quick_help">Help</string>
+    <string name="assist_quick_settings">Open Settings</string>
+    <string name="assist_approve">Approve</string>
+    <string name="assist_deny">Deny</string>
+    <string name="assist_tts_on">TTS: On</string>
+    <string name="assist_tts_off">TTS: Off</string>
+    <string name="assist_default_log">Offline assistant ready (ACTION_ASSIST &amp; local intent router).</string>
 </resources>
